@@ -4,8 +4,6 @@ An interactive [marimo](https://marimo.io/) notebook that turns the ICICLE AI Ta
 
 **Tags:** AI4CI, Software
 
-For guidance on what to include in Tutorials, How-To Guides, Explanation, and Reference, see [Diátaxis](https://diataxis.fr/).
-
 ### License
 
 [![License](https://img.shields.io/badge/License-GPL%203.0-yellow.svg)](https://www.gnu.org/licenses/gpl-3.0)
@@ -61,11 +59,11 @@ This tutorial walks a first-time user from a clean checkout to chatting with the
    ```bash
    uv run marimo edit notebooks/rag_chat_marimo.py
    ```
-4. **Grab a Tapis access token** from [icicleai.tapis.io](https://icicleai.tapis.io) (click your username in the bottom-left → *Copy Access Token*; screenshot in [Get a Tapis access token](#get-a-tapis-access-token)), paste it into the token box, and click **🔐 Validate token**. Deployed as a Tapis pod, this step disappears — see [Sign-in: pasted token or Tapis session](#sign-in-pasted-token-or-tapis-session).
+4. **Grab a Tapis access token** from [icicleai.tapis.io](https://icicleai.tapis.io) (click your username in the bottom-left → *Copy Access Token*; screenshot in [Get a Tapis access token](#get-a-tapis-access-token)), paste it into the token box, and click **🔐 Sign in**. Deployed as a Tapis pod, this step disappears — see [Sign-in: pasted token or Tapis session](#sign-in-pasted-token-or-tapis-session).
 5. **Give the chat something to search** — either:
-   - **Ingest a document:** paste text or upload a file, check the collection name next to the button, and click **🚀 Ingest into vector store**. The chat switches to that collection automatically; or
-   - **Reuse a saved one:** in **🗂️ Your collections**, select a row and click **💬 Use in chat**. No re-ingesting needed.
-6. **Ask questions** in the panel at the bottom. Each message embeds the question, retrieves and reranks the nearest chunks, stitches them into a grounded prompt, and sends it to the chat model. Ask directly for back-and-forth, or turn on the **📚 Study mode** switch to keep notes beside the conversation while you read.
+   - **Add a document (Step 2):** paste text or upload a file, check the collection name next to the button, and click **🚀 Add document**. The chat switches to that collection automatically; or
+   - **Reuse a saved one:** in **🗂️ Your saved collections**, select a row and click **💬 Use in chat**. No need to add it again.
+6. **Ask questions** in **Step 3**: pick an AI model and answer length, type into the question box and click **Ask ➤**. The newest answer appears right under the box, and earlier ones are listed below it. Each message embeds the question, retrieves and reranks the nearest chunks, stitches them into a grounded prompt, and sends it to the chat model. Ask directly for back-and-forth, or turn on the **📚 Study mode** switch to keep notes beside the conversation while you read.
 
 ### End result
 
@@ -87,27 +85,32 @@ A working in-browser RAG demo backed by your own document. The notebook surfaces
 
 > ⏰ Tokens expire after ~4 hours. If you start seeing `401 Token expired`, refresh the token from the Tapis UI and paste it again.
 
-## Tune ingestion behaviour
+## Tune how documents are added and answered
 
-Open the *⚙️ Ingestion settings* accordion in the notebook:
+**🔧 Advanced options for adding documents** (under the Step 2 box):
 
-- **Topic** — a label stored with every chunk you ingest (e.g. `paper-2024`). One collection can hold several topics; the chat can later search one of them or all. The collection itself is named next to the **Ingest** button.
-- **Chat model** — the list is fetched live from LiteLLM's `/v1/models` when you validate your token, so it always matches what TACC actually hosts (audio models like `whisper-large-v3` are filtered out).
-- **Top-K retrieval** — how many chunks to pull back per question. Raise it for broader context; lower it to keep prompts tight.
-- **Rerank** — how the retrieved chunks are reordered; see [Choose a rerank method](#choose-a-rerank-method).
-- **Max chunk tokens / Chunk overlap tokens** — chunking budget. Larger chunks preserve more context per vector; overlap reduces "split at a bad spot" misses.
+- **Label** — a topic label stored with every passage you add (e.g. `paper-2024`). One collection can hold several labels; the chat can later search one of them or all. The collection itself is named next to the **🚀 Add document** button.
+- **Passage size / Overlap between passages** — the chunking budget in tokens. Larger passages keep more context per vector; overlap reduces "split at a bad spot" misses.
+
+**⚙️ Answer settings** (in Step 3, above the question box):
+
+- **AI model** — the list is fetched live from LiteLLM's `/v1/models` when you sign in, so it always matches what TACC actually hosts (audio models like `whisper-large-v3` are filtered out). The line under it shows the model's limits, read from LiteLLM's `/model/info`; models that don't publish limits use safe defaults.
+- **Answer length** — *Short* (~400 tokens), *Medium* (~1,200) or *Detailed* (~3,000, the default). The cap never exceeds the model's own maximum output, or half its context window, and shrinks further so the prompt and reply always fit. Each length also changes how the model is asked to write. If a reply still hits the cap, the answer is marked as cut off.
+- **🧠 Remember the conversation** — see [Take notes while you read](#take-notes-while-you-read-study-mode).
+- **🔧 Advanced options → Passages to read per question** (top-K) — how many passages to pull back per question. Raise it for broader context; lower it to keep prompts tight.
+- **🔧 Advanced options → How to pick passages** — the rerank method; see [Choose a rerank method](#choose-a-rerank-method).
 
 ## Manage collections and choose what to chat with
 
-**🗂️ Your collections** (below the ingest box) lists every collection you own — three per page, with
-page numbers to click — showing its embedding count, topics and vector dimension. The table's own
+**🗂️ Your saved collections** (below the Step 2 box) lists every collection you own — three per page, with
+page numbers to click — showing its passage count, labels and vector dimension. The table's own
 toolbar lets you search and filter it.
 
-- **💬 Use in chat** — select **one** row to point the chat at it. A *Chatting with …* line appears
-  above the chat with a **Topic** picker: **All topics**, or one topic to narrow retrieval to a single
-  document.
-- **Ingesting** also points the chat at the collection you just filled, filtered to the topic you
-  ingested under.
+- **💬 Use in chat** — select **one** row to point the chat at it. An *Asking about …* line appears
+  above the chat with an **Only documents labelled** picker: **All labels**, or one label to narrow
+  retrieval to a single document.
+- **Adding a document** also points the chat at the collection you just filled, filtered to the label you
+  added it under.
 - **🗑️ Delete selected** — select **one or more** rows. Permanently removes your embeddings in them.
 - Until a collection is picked or ingested, the chat asks you to do one or the other.
 
@@ -120,14 +123,14 @@ and both refer to the same collection.
 
 Plain vector search returns the top-K chunks by cosine similarity. Reranking asks the vector service
 for a wider shortlist (`max(20, 5 × top-K)` candidates) and reorders it before the top K reach the
-model. Pick one in *⚙️ Ingestion settings → Rerank*:
+model. Pick one in *⚙️ Answer settings → 🔧 Advanced options → How to pick passages*:
 
-| Method | What it does | Pick it when | Cost |
+| Method (label in the app) | What it does | Pick it when | Cost |
 | --- | --- | --- | --- |
-| **MMR** *(default)* | Balances relevance against diversity, so near-duplicate chunks don't crowd the context | General use; documents that repeat themselves or overlapping chunks | Fast |
-| **Cross-encoder** | A model reads the question and each chunk *together* and scores true relevance | Precise questions where the best chunk must win; the most accurate option | Slowest; the first call loads the model |
-| **Cosine rescore** | Recomputes exact cosine over the shortlist and re-sorts | You want plain similarity ranking, minus the small errors of approximate search | Fast |
-| **Off** | Top-K straight from vector search | Baseline comparisons, or the fastest answers | Fastest |
+| **MMR** — *Relevant and varied* *(default)* | Balances relevance against diversity, so near-duplicate chunks don't crowd the context | General use; documents that repeat themselves or overlapping chunks | Fast |
+| **Cross-encoder** — *Most accurate, slowest* | A model reads the question and each chunk *together* and scores true relevance | Precise questions where the best chunk must win; the most accurate option | Slowest; the first call loads the model |
+| **Cosine rescore** — *Exact re-sort* | Recomputes exact cosine over the shortlist and re-sorts | You want plain similarity ranking, minus the small errors of approximate search | Fast |
+| **Off** — *Closest matches only* | Top-K straight from vector search | Baseline comparisons, or the fastest answers | Fastest |
 
 With reranking on, each chunk under an answer shows both its **rerank score** (what the order is based
 on) and its original cosine **score**, and the footer names the method used. The method is also logged
@@ -148,13 +151,14 @@ reading. **📚 Study mode** (the switch beside **💬 Chat**) puts a notes pane
    this release — closing the tab or letting the session expire loses them — so export anything you
    want to keep.
 
-Both ways of asking feed one conversation, newest answer expanded at the top. The switch only shows
+Both ways of asking feed one conversation. The question box stays at the top; the newest answer sits
+right under it and earlier questions are listed below that, newest first. The switch only shows
 or hides the panel, so nothing is lost.
 
-By default the conversation **remembers itself**: the last few turns are folded into the prompt, so
+By default the conversation **remembers itself**: the last three turns are folded into the prompt, so
 a follow-up like *"explain the second one"* resolves against what was just said. Retrieval still
 embeds your question on its own, so chunk selection stays predictable. Turn the behaviour off with
-the **Remember conversation** switch.
+the **🧠 Remember the conversation** switch in **⚙️ Answer settings**.
 
 ## Score answers with an LLM judge (G-Eval) and log to MLflow
 
@@ -173,7 +177,9 @@ Four dimensions, each 1–5, each judged by its own prompt:
 | **Coherence** | Is the answer well organised and readable? |
 
 Alongside those, each turn logs metrics that cost nothing extra: mean/max/min retrieval score,
-per-stage latency (embed, retrieve, chat, judge), chunk count, and answer length.
+per-stage latency (embed, retrieve, chat, judge), chunk count, answer length, token usage
+(`prompt_tokens`, `completion_tokens`, `total_tokens`) and whether the answer was cut off
+(`answer_truncated`).
 
 The judge defaults to a **different model family than the one that answered** — a model asked to
 grade its own output scores it generously. Override with `ICICLE_JUDGE_MODEL`.
