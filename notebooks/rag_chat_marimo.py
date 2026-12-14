@@ -28,12 +28,17 @@ def _imports():
     import marimo as mo
     import requests
 
-    # OpenAI-compatible LiteLLM proxy on the *tacc* tenant. Replaces the old
-    # `tapisagent` pod, which has been returning 503 "failed to start".
-    LITELLM_BASE_URL = "https://litellm.pods.tacc.tapis.io"
-    EMBED_BASE_URL = "https://icicleaiembedserver.pods.icicleai.tapis.io"
-    VECTOR_BASE_URL = "https://icicleaivecserver.pods.icicleai.tapis.io"
-    PORTAL_URL = "https://icicleai.tapis.io"
+    # Every service address comes from the environment — nothing is built in.
+    # Locally marimo loads `.env` from the project root (see `.env.example`); on a
+    # pod, set them in the pod's environment. A missing one stops the app with a
+    # message naming it (see `_config_check`).
+    def _env(name: str) -> str:
+        return os.environ.get(name, "").strip().rstrip("/")
+
+    LITELLM_BASE_URL = _env("LITELLM_BASE_URL")  # OpenAI-compatible model proxy
+    EMBED_BASE_URL = _env("EMBED_BASE_URL")  # ICICLE AI embed service
+    VECTOR_BASE_URL = _env("VECTOR_BASE_URL")  # ICICLE AI vector service
+    PORTAL_URL = _env("PORTAL_URL")  # Tapis portal, where users get a token
 
     # Used only if GET /v1/models can't be reached — the live roster is
     # authoritative, including for which of the duplicate ids are real.
@@ -57,9 +62,9 @@ def _imports():
     # ICICLE Chat answers from one *shared* collection on the vector service (v2),
     # declared there in SHARED_COLLECTIONS. Every signed-in user can search it;
     # only its editors can add to it. KB_TOPIC narrows the search to the passages
-    # filed under that topic. Unset KB_COLLECTION = ICICLE Chat shows a setup note.
-    SHARED_COLLECTION = os.environ.get("KB_COLLECTION", "").strip()
-    SHARED_TOPIC = os.environ.get("KB_TOPIC", "").strip().rstrip(",").strip() or None
+    # filed under that topic.
+    SHARED_COLLECTION = _env("KB_COLLECTION")
+    SHARED_TOPIC = _env("KB_TOPIC").rstrip(",").strip() or None
     # similarity · hybrid · mmr · keyword (v2 /search modes). Hybrid mixes meaning
     # and keyword match, and falls back to similarity on collections without a
     # keyword index.
@@ -67,12 +72,24 @@ def _imports():
         os.environ.get("KB_SEARCH_MODE", "hybrid").strip().lower() or "hybrid"
     )
     SHARED_TOP_K = int(os.environ.get("KB_TOP_K", "5") or 5)
+
+    # Keys the app can't run without; checked once, reported by name.
+    REQUIRED_ENV = {
+        "LITELLM_BASE_URL": LITELLM_BASE_URL,
+        "EMBED_BASE_URL": EMBED_BASE_URL,
+        "VECTOR_BASE_URL": VECTOR_BASE_URL,
+        "PORTAL_URL": PORTAL_URL,
+        "KB_COLLECTION": SHARED_COLLECTION,
+        "KB_TOPIC": SHARED_TOPIC or "",
+    }
+    MISSING_ENV = [k for k, v in REQUIRED_ENV.items() if not v]
     return (
         Any,
         COLLECTION,
         EMBED_BASE_URL,
         FALLBACK_MODELS,
         LITELLM_BASE_URL,
+        MISSING_ENV,
         PORTAL_URL,
         Path,
         SHARED_COLLECTION,
@@ -187,31 +204,51 @@ def _title(
 
 
 @app.cell(hide_code=True)
-def _app_mode(mo):
-    # Tabs rather than a radio: they read as a two-way switch. The tab bodies are
-    # one line on what each mode is for; everything else on the page follows
-    # `lab_mode` (next cell). Kept free of other inputs so it is built once and the
-    # choice survives every re-run.
-    CHAT_TAB, LAB_TAB = "💬 Chat with ICICLE AI", "🧪 RAG Lab"
-    app_mode = mo.ui.tabs(
-        {
-            CHAT_TAB: mo.md(
-                "_Ask anything about ICICLE — pick an AI model and start chatting._"
+def _config_check(MISSING_ENV, mo):
+    # Sign-in (and so everything after it) waits on CONFIG_OK, so a missing key
+    # shows up here, by name, instead of as a confusing failure further down.
+    mo.stop(
+        bool(MISSING_ENV),
+        mo.callout(
+            mo.md(
+                "❌ **This app isn't configured yet.** Set these environment "
+                "variables (in `.env` locally, or in the pod's environment), then "
+                "restart:\n\n" + "\n".join(f"- `{k}`" for k in MISSING_ENV)
             ),
-            LAB_TAB: mo.md(
-                "_Bring your own document, tune the RAG pipeline, and see how each "
-                "answer scores._"
-            ),
-        },
-        value=CHAT_TAB,
+            kind="danger",
+        ),
     )
-    app_mode
+    CONFIG_OK = True
+    return (CONFIG_OK,)
+
+
+@app.cell(hide_code=True)
+def _app_mode(mo):
+    # Tabs rather than a radio: they read as a two-way switch. Labels are
+    # markdown, hence bold. Kept free of other inputs so it is built once and the
+    # choice survives every re-run; the page follows `lab_mode` (next cell).
+    CHAT_TAB, LAB_TAB = "**💬 Chat with ICICLE AI**", "**🧪 RAG Lab**"
+    app_mode = mo.ui.tabs({CHAT_TAB: "", LAB_TAB: ""}, value=CHAT_TAB)
     return LAB_TAB, app_mode
 
 
 @app.cell(hide_code=True)
-def _mode_flag(LAB_TAB, app_mode):
+def _mode_flag(LAB_TAB, app_mode, mo):
     lab_mode = app_mode.value == LAB_TAB
+    mo.vstack(
+        [
+            mo.md("**Choose how you'd like to use the Chatbook**").center(),
+            mo.center(app_mode),
+            mo.md(
+                "_Bring your own document, tune the RAG pipeline, and see how each "
+                "answer scores._"
+                if lab_mode
+                else "_Ask anything about ICICLE — its components, services and how "
+                "to use them._"
+            ).center(),
+        ],
+        gap=0.5,
+    )
     return (lab_mode,)
 
 
@@ -391,6 +428,7 @@ def _token_input(SHOW_TOKEN_INPUT, mo, os, token_steps):
 
 @app.cell(hide_code=True)
 def _token_status(
+    CONFIG_OK,
     EMBED_BASE_URL,
     FALLBACK_MODELS,
     LITELLM_BASE_URL,
@@ -408,6 +446,7 @@ def _token_status(
     # cookie stopped working. Otherwise use the cookie on *this* request, which
     # validates without a click: there is nothing to paste, so waiting for a
     # button press would just be a wall.
+    CONFIG_OK  # noqa: B018 — sign-in waits until every service address is set
     pasted = token_input.value.strip()
     cookie_now = "" if pasted else read_cookie_token()
     from_cookie = bool(cookie_now)
@@ -1466,7 +1505,8 @@ def _helpers(
                     "If the answer is not in the context, say: "
                     "'I don't have enough information in the provided context.'\n"
                     "Write in plain language a non-specialist can follow, and stay "
-                    "factual.\n"
+                    "factual. Answer directly — don't open with phrases like "
+                    "'Based on the provided context'.\n"
                     + ANSWER_STYLES.get(answer_style, ANSWER_STYLES["long"])
                 ),
             }
@@ -2300,13 +2340,7 @@ def _chat_section(lab_mode, mo):
         question box; earlier questions are listed below it.
         """)
     else:
-        _md = mo.md("""
-        ## Step 2 · Chat with ICICLE AI
-
-        Pick an AI model and ask anything about ICICLE — what it is, its
-        components and services, and how to use them. Under each answer,
-        **📎 Sources** shows the passages it was based on.
-        """)
+        _md = mo.md("## Step 2 · Chat with ICICLE AI")
     _md
     return
 
@@ -2392,19 +2426,7 @@ def _chat_scope(
         # ICICLE Chat: the shared collection, whole, with nothing to pick.
         chat_collection = shared_kb["collection"] if shared_kb else None
         chat_topic = SHARED_TOPIC
-        _scope = (
-            mo.callout(
-                mo.md(
-                    "📚 **Answering from the shared ICICLE knowledge base** "
-                    f"(`{chat_collection}`"
-                    + (f", topic `{SHARED_TOPIC}`" if SHARED_TOPIC else "")
-                    + ")"
-                ),
-                kind="success",
-            )
-            if shared_kb
-            else mo.md("")
-        )
+        _scope = mo.md("")
     else:
         # A collection that has since been deleted (or can't be fetched) can't
         # be chatted with, so it counts as nothing picked.
@@ -2540,7 +2562,7 @@ def _config_form(
     _model_row = mo.hstack([chat_model, answer_length], justify="start", align="end", gap=3)
     # ICICLE Chat keeps it to the model and length; the conversation is always
     # remembered there, as any chat app does.
-    chat_settings_view = mo.vstack([_model_row, _health_line], gap=0.5)
+    chat_settings_view = _model_row
     lab_settings_view = mo.vstack(
         [mo.md("### ⚙️ Answer settings"), _model_row, _health_line, remember],
         gap=0.5,
@@ -2558,9 +2580,14 @@ def _config_form(
 
 
 @app.cell(hide_code=True)
-def _settings_shown(chat_settings_view, lab_mode, lab_settings_view):
-    # Separate from the widgets so switching modes doesn't reset them.
-    lab_settings_view if lab_mode else chat_settings_view
+def _settings_shown(chat_settings_view, lab_mode, lab_settings_view, shared_kb):
+    # Separate from the widgets so switching modes doesn't reset them. ICICLE
+    # Chat shows no settings while it can't answer — the note below says why.
+    (
+        lab_settings_view
+        if lab_mode
+        else (chat_settings_view if shared_kb else None)
+    )
     return
 
 
@@ -4049,10 +4076,14 @@ def _chat_surface(
         )
         _conversation = mo.vstack(
             [
-                mo.hstack(
-                    [mo.md("### 💬 Your question")] + ([layout_mode] if lab_mode else []),
-                    justify="space-between",
-                    align="center",
+                (
+                    mo.hstack(
+                        [mo.md("### 💬 Your question"), layout_mode],
+                        justify="space-between",
+                        align="center",
+                    )
+                    if lab_mode
+                    else mo.md("")
                 ),
                 # Question box first and always in the same place; the newest
                 # answer sits right under it, older ones below that.
@@ -4070,7 +4101,14 @@ def _chat_surface(
                     align="center",
                 ),
                 mo.md(
-                    "<small>Chats aren't saved — download to keep a copy.</small>"
+                    "<small>Chats aren't saved — download to keep a copy."
+                    + (
+                        ""
+                        if lab_mode
+                        else " Answers come from the shared ICICLE knowledge base; "
+                        "open 📎 Sources under an answer to see the passages."
+                    )
+                    + "</small>"
                 ),
                 _mlflow_line,
             ],
@@ -4107,12 +4145,12 @@ def _chat_surface(
 
 
 @app.cell(hide_code=True)
-def _footer(mo):
-    mo.md("""
+def _footer(EMBED_BASE_URL, VECTOR_BASE_URL, mo):
+    mo.md(f"""
     ---
     Built on the **ICICLE AI** Tapis tenant.
-    [Embed service](https://icicleaiembedserver.pods.icicleai.tapis.io/docs) ·
-    [Vector service](https://icicleaivecserver.pods.icicleai.tapis.io/docs)
+    [Embed service]({EMBED_BASE_URL}/docs) ·
+    [Vector service]({VECTOR_BASE_URL}/docs)
     """)
     return
 

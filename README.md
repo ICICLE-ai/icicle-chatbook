@@ -15,7 +15,7 @@ Chat history is not saved by the app (download it to keep it), and documents add
 
 ## References
 
-- [ICICLE AI Tapis portal](https://icicleai.tapis.io) — where you log in and grab an access token.
+- ICICLE AI Tapis portal — where you log in and grab an access token. Its address is set in `PORTAL_URL` (see [Configure the app](#configure-the-app-environment-variables)).
 - [Embedding service (`icicleaiembedserver`)](https://github.com/ICICLE-ai/icicle-ai-embed-service) — text embeddings (EmbeddingGemma 2 by default) behind a JWT-gated FastAPI.
 - [Vector service (`icicleaivecserver`) API docs](https://github.com/ICICLE-ai/icicle-ai-vector-service) — Qdrant-backed store with private per-user collections, shared collections (v2), hybrid search, and reranking (MMR, cosine rescore, cross-encoder).
 - [marimo documentation](https://docs.marimo.io/) — the reactive Python notebook used to host this playground.
@@ -43,7 +43,8 @@ This tutorial walks a first-time user from a clean checkout to chatting with the
 
 - macOS or Linux shell (the commands below are zsh/bash).
 - [`uv`](https://docs.astral.sh/uv/) installed (`brew install uv` on macOS).
-- A free account on the [ICICLE AI Tapis portal](https://icicleai.tapis.io) — TACC login, CILogon (university SSO), or self-signup all work.
+- A free account on the ICICLE AI Tapis portal (the address in `PORTAL_URL`) — TACC login, CILogon (university SSO), or self-signup all work.
+- The service addresses for your deployment, for the `.env` file (ask the maintainer).
 
 ### Steps
 
@@ -56,7 +57,12 @@ This tutorial walks a first-time user from a clean checkout to chatting with the
    ```bash
    uv sync
    ```
-3. **Launch the notebook in app mode** (code hidden, chat-style UI):
+3. **Configure the app.** Copy the template and fill in every required key (see [Configure the app](#configure-the-app-environment-variables)). marimo loads `.env` automatically; it is ignored by git and the Docker build.
+   ```bash
+   cp .env.example .env
+   ```
+   If a required key is missing, the app says which one at the top of the page and waits.
+4. **Launch the notebook in app mode** (code hidden, chat-style UI):
    ```bash
    uv run marimo run notebooks/rag_chat_marimo.py
    ```
@@ -64,14 +70,14 @@ This tutorial walks a first-time user from a clean checkout to chatting with the
    ```bash
    uv run marimo edit notebooks/rag_chat_marimo.py
    ```
-4. **Grab a Tapis access token** from [icicleai.tapis.io](https://icicleai.tapis.io) (click your username in the bottom-left → *Copy Access Token*; screenshot in [Get a Tapis access token](#get-a-tapis-access-token)), paste it into the token box, and click **🔐 Sign in**. Deployed as a Tapis pod, this step disappears — see [Sign-in: pasted token or Tapis session](#sign-in-pasted-token-or-tapis-session).
-5. **Chat with ICICLE AI (default tab).** Pick an AI model, then ask a question or click an example. Answers come from the shared ICICLE collection; open **📎 Sources** under an answer to see the passages. This tab needs a shared collection configured by the host (see [Set up the shared collection for ICICLE Chat](#set-up-the-shared-collection-for-icicle-chat)); without one it says so and points you to the RAG Lab.
+5. **Grab a Tapis access token** from the Tapis portal (`PORTAL_URL`) (click your username in the bottom-left → *Copy Access Token*; screenshot in [Get a Tapis access token](#get-a-tapis-access-token)), paste it into the token box, and click **🔐 Sign in**. Deployed as a Tapis pod, this step disappears — see [Sign-in: pasted token or Tapis session](#sign-in-pasted-token-or-tapis-session).
+6. **Chat with ICICLE AI (default tab).** Pick an AI model, then ask a question or click an example. Answers come from the shared ICICLE collection; open **📎 Sources** under an answer to see the passages. It searches the shared collection named in `KB_COLLECTION` (see [Set up the shared collection for ICICLE Chat](#set-up-the-shared-collection-for-icicle-chat)); if that collection can't be used, the tab says why and points you to the RAG Lab.
 
    To experiment with your own document instead, switch to the **🧪 RAG Lab** tab and carry on with the steps below. Each tab keeps its own conversation, so switching doesn't mix them.
-6. **Give the chat something to search** (RAG Lab) — either:
+7. **Give the chat something to search** (RAG Lab) — either:
    - **Add a document (Step 2):** paste text, upload a file, or both (each becomes its own document), check the collection name next to the button, and click **🚀 Add document**. The chat switches to that collection automatically; or
    - **Reuse a saved one:** in **🗂️ Your saved collections**, select a row and click **💬 Use in chat**. No need to add it again.
-7. **Ask questions** in **Step 3**: pick an AI model and answer length, type into the question box and click **Ask ➤**. The newest answer appears right under the box, and earlier ones are listed below it. Each message embeds the question, retrieves and reranks the nearest chunks, stitches them into a grounded prompt, and sends it to the chat model. Ask directly for back-and-forth, or turn on the **📚 Study mode** switch to keep notes beside the conversation while you read.
+8. **Ask questions** in **Step 3**: pick an AI model and answer length, type into the question box and click **Ask ➤**. The newest answer appears right under the box, and earlier ones are listed below it. Each message embeds the question, retrieves and reranks the nearest chunks, stitches them into a grounded prompt, and sends it to the chat model. Ask directly for back-and-forth, or turn on the **📚 Study mode** switch to keep notes beside the conversation while you read.
 
 ### End result
 
@@ -82,6 +88,40 @@ A working in-browser RAG demo backed by your own document. The notebook surfaces
 ---
 
 # How-To Guides
+
+## Configure the app (environment variables)
+
+No service address or collection name is built into the app — all of them come from the environment.
+
+- **Locally:** `cp .env.example .env` and fill it in. marimo loads `.env` from the project root on start.
+- **On a Tapis pod:** set the same keys in the pod's environment and restart the pod. `.env` is never copied into the image.
+
+If a required key is missing, the top of the page lists it and nothing else runs until it is set.
+
+**Required**
+
+| Key | What to put there |
+| --- | --- |
+| `LITELLM_BASE_URL` | Base address of the OpenAI-compatible model proxy (LiteLLM). The app calls `/v1/models`, `/model/info` and `/v1/chat/completions` under it |
+| `EMBED_BASE_URL` | Base address of the ICICLE AI embed service (`/v1/embed`, `/v1/model`) |
+| `VECTOR_BASE_URL` | Base address of the ICICLE AI vector service (v1 for the RAG Lab, v2 for ICICLE Chat) |
+| `PORTAL_URL` | The Tapis portal users sign in to and copy their token from |
+| `KB_COLLECTION` | Shared collection ICICLE Chat searches |
+| `KB_TOPIC` | Topic inside that collection to search |
+
+Give addresses without a trailing slash.
+
+**Optional**
+
+| Key | Default | Purpose |
+| --- | --- | --- |
+| `KB_SEARCH_MODE` | `hybrid` | ICICLE Chat search: `hybrid`, `similarity`, `mmr` or `keyword` |
+| `KB_TOP_K` | `5` | Passages ICICLE Chat reads per question |
+| `ICICLE_EVAL_ENABLED` | `1` | Answer checking (G-Eval) on by default in the RAG Lab |
+| `ICICLE_JUDGE_MODEL` | `gpt-oss-120b` | Preferred checker model |
+| `ICICLE_TOKEN_SOURCE` | `auto` | Where the Tapis token comes from: `auto`, `cookie`, `manual` |
+| `TAPIS_TOKEN` | *(empty)* | Prefills the token box for local runs. Never set it on a shared pod |
+| `MLFLOW_*` | off | Run and trace logging; see [Score answers with an LLM judge (G-Eval) and log to MLflow](#score-answers-with-an-llm-judge-g-eval-and-log-to-mlflow) |
 
 ## Set up the shared collection for ICICLE Chat
 
@@ -95,12 +135,12 @@ SHARED_COLLECTIONS={"shared_docs":{"dimension":768,"embedding_model":"onnx-commu
 
 **2. Fill it** as an editor: embed each passage with the embed service (`input_type: "document"`) and `POST /v2/collections/shared_docs/embeddings` (with `topic: "icicle-kb"`) with the same `embedding_model`. See the vector service's `docs/shared-collections.md`.
 
-**3. On this app**, set:
+**3. On this app**, set these keys (see [Configure the app](#configure-the-app-environment-variables)):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `KB_COLLECTION` | unset | Name of the shared collection, e.g. `shared_docs`. Unset = ICICLE Chat shows a setup note |
-| `KB_TOPIC` | unset | Only search passages filed under this topic, e.g. `icicle-kb` |
+| `KB_COLLECTION` | *(required)* | Name of the shared collection, e.g. `shared_docs` |
+| `KB_TOPIC` | *(required)* | Only search passages filed under this topic, e.g. `icicle-kb` |
 | `KB_SEARCH_MODE` | `hybrid` | `hybrid` (meaning + keywords), `similarity`, `mmr` or `keyword`. Hybrid falls back to similarity on collections without a keyword index |
 | `KB_TOP_K` | `5` | Passages read per question |
 
@@ -110,7 +150,7 @@ In ICICLE Chat the RAG Lab's experiment settings don't apply: retrieval uses the
 
 ## Get a Tapis access token
 
-1. Visit [icicleai.tapis.io](https://icicleai.tapis.io) and sign in (TACC account, fresh signup, or CILogon).
+1. Open the Tapis portal (the address in `PORTAL_URL`) and sign in (TACC account, fresh signup, or CILogon).
 2. Click your **username** in the bottom-left corner.
 3. Choose **Copy Access Token** and paste the JWT into the notebook.
 
@@ -383,6 +423,7 @@ icicle-chatbook/
 ├── assets/                  # Images referenced by the notebook (logo, screenshot)
 ├── notebooks/
 │   └── rag_chat_marimo.py   # The marimo notebook
+├── .env.example             # Every configuration key (copy to .env; .env is git-ignored)
 ├── pyproject.toml           # uv-managed project metadata + deps
 ├── uv.lock                  # Pinned dependency lockfile
 └── README.md

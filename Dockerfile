@@ -55,6 +55,9 @@ USER appuser
 
 EXPOSE 8080
 
+# All configuration (service addresses, KB_COLLECTION, KB_TOPIC, MLflow…) comes
+# from the pod's environment at runtime — see .env.example for the keys. None of
+# it is baked into the image.
 # Serve the notebook as a read-only app, reachable from outside the container.
 # The Tapis token is supplied by the end user in the UI at runtime — nothing
 # secret is baked into this image.
