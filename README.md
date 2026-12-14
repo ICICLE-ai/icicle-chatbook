@@ -1,6 +1,11 @@
 # ICICLE AI Chatbook
 
-An interactive [marimo](https://marimo.io/) notebook that turns the ICICLE AI Tapis services into a hands-on RAG (retrieval-augmented generation) playground. Paste or upload a document (**PDF**, **DOCX**, **TXT**, **MD**, up to 2 MB) and chat against it — or come back later and chat against a collection you saved before. Every step is visible, from embeddings and chunking to retrieval, reranking, grounded prompting and LLM-as-judge evaluation, so newcomers to RAG can see how each piece works.
+An interactive [marimo](https://marimo.io/) app with two modes, switched by tabs at the top of the page:
+
+- **💬 Chat with ICICLE AI**: pick an AI model and ask about what ICICLE is building, its components and services, and how to use them. Answers come from a shared ICICLE knowledge base, a shared collection on the vector service, and each answer shows the passages it used.
+- **🧪 RAG Lab**: a hands-on RAG (retrieval-augmented generation) playground. Paste or upload a document (**PDF**, **DOCX**, **TXT**, **MD**, up to 2 MB), or reuse a collection you saved before. Then experiment with how passages are cut and picked, compare models, see an LLM-as-a-judge (G-Eval) score for every answer, and download your session. Every step is visible, from embeddings and chunking to retrieval, reranking, grounded prompting and evaluation.
+
+Chat history is not saved by the app (download it to keep it), and documents added in the RAG Lab are stored unencrypted.
 
 **Tags:** AI4CI, Software
 
@@ -11,8 +16,8 @@ An interactive [marimo](https://marimo.io/) notebook that turns the ICICLE AI Ta
 ## References
 
 - [ICICLE AI Tapis portal](https://icicleai.tapis.io) — where you log in and grab an access token.
-- [Embedding service (`icicleaiembedserver`)](https://github.com/ICICLE-ai/icicle-ai-embed-service) — Qwen3-Embedding behind a JWT-gated FastAPI.
-- [Vector service (`icicleaivecserver`) API docs](https://github.com/ICICLE-ai/icicle-ai-vector-service) — Qdrant-backed store with private per-user collections, cosine retrieval, and reranking (MMR, cosine rescore, cross-encoder).
+- [Embedding service (`icicleaiembedserver`)](https://github.com/ICICLE-ai/icicle-ai-embed-service) — text embeddings (EmbeddingGemma 2 by default) behind a JWT-gated FastAPI.
+- [Vector service (`icicleaivecserver`) API docs](https://github.com/ICICLE-ai/icicle-ai-vector-service) — Qdrant-backed store with private per-user collections, shared collections (v2), hybrid search, and reranking (MMR, cosine rescore, cross-encoder).
 - [marimo documentation](https://docs.marimo.io/) — the reactive Python notebook used to host this playground.
 - [uv documentation](https://docs.astral.sh/uv/) — the package/env manager used to bootstrap the project.
 
@@ -60,20 +65,48 @@ This tutorial walks a first-time user from a clean checkout to chatting with the
    uv run marimo edit notebooks/rag_chat_marimo.py
    ```
 4. **Grab a Tapis access token** from [icicleai.tapis.io](https://icicleai.tapis.io) (click your username in the bottom-left → *Copy Access Token*; screenshot in [Get a Tapis access token](#get-a-tapis-access-token)), paste it into the token box, and click **🔐 Sign in**. Deployed as a Tapis pod, this step disappears — see [Sign-in: pasted token or Tapis session](#sign-in-pasted-token-or-tapis-session).
-5. **Give the chat something to search** — either:
-   - **Add a document (Step 2):** paste text or upload a file, check the collection name next to the button, and click **🚀 Add document**. The chat switches to that collection automatically; or
+5. **Chat with ICICLE AI (default tab).** Pick an AI model, then ask a question or click an example. Answers come from the shared ICICLE collection; open **📎 Sources** under an answer to see the passages. This tab needs a shared collection configured by the host (see [Set up the shared collection for ICICLE Chat](#set-up-the-shared-collection-for-icicle-chat)); without one it says so and points you to the RAG Lab.
+
+   To experiment with your own document instead, switch to the **🧪 RAG Lab** tab and carry on with the steps below. Each tab keeps its own conversation, so switching doesn't mix them.
+6. **Give the chat something to search** (RAG Lab) — either:
+   - **Add a document (Step 2):** paste text, upload a file, or both (each becomes its own document), check the collection name next to the button, and click **🚀 Add document**. The chat switches to that collection automatically; or
    - **Reuse a saved one:** in **🗂️ Your saved collections**, select a row and click **💬 Use in chat**. No need to add it again.
-6. **Ask questions** in **Step 3**: pick an AI model and answer length, type into the question box and click **Ask ➤**. The newest answer appears right under the box, and earlier ones are listed below it. Each message embeds the question, retrieves and reranks the nearest chunks, stitches them into a grounded prompt, and sends it to the chat model. Ask directly for back-and-forth, or turn on the **📚 Study mode** switch to keep notes beside the conversation while you read.
+7. **Ask questions** in **Step 3**: pick an AI model and answer length, type into the question box and click **Ask ➤**. The newest answer appears right under the box, and earlier ones are listed below it. Each message embeds the question, retrieves and reranks the nearest chunks, stitches them into a grounded prompt, and sends it to the chat model. Ask directly for back-and-forth, or turn on the **📚 Study mode** switch to keep notes beside the conversation while you read.
 
 ### End result
 
 A working in-browser RAG demo backed by your own document. The notebook surfaces the retrieved chunks (with their scores) under each answer so you can see exactly what the model was given.
 
-> 💾 **Chats aren't saved in this release.** Closing the tab or letting the session expire loses the conversation — use **⬇️ Export session (.md)** to keep a copy. Your ingested collections *are* kept.
+> 🧪 **This is an experimental setup, and the page says so at the top.** Chats aren't saved: closing the tab or letting the session expire loses the conversation, so use **⬇️ Download** under the chat to keep a copy (each tab downloads its own conversation). Documents you add *are* kept on the vector service. They are private to your account but **not encrypted**, so don't add sensitive material. When the host turns on MLflow content logging, the page also says that questions, answers, passages and scores are recorded there.
 
 ---
 
 # How-To Guides
+
+## Set up the shared collection for ICICLE Chat
+
+The **💬 Chat with ICICLE AI** tab searches one shared collection through the vector service's v2 API (`GET /v2/collections?scope=shared`, then `POST /v2/search`). Every signed-in user of the tenant can search a shared collection; only its editors can add to it.
+
+**1. On the vector service** (v2), declare the collection in `SHARED_COLLECTIONS` and restart the pod. Its `dimension` and `embedding_model` must match what the embed service returns from `GET /v1/model` (`dim` and `model`):
+
+```bash
+SHARED_COLLECTIONS={"shared_docs":{"dimension":768,"embedding_model":"onnx-community/embeddinggemma-2-ONNX","editors":["<your-tapis-username>"],"admins":["<your-tapis-username>"]}}
+```
+
+**2. Fill it** as an editor: embed each passage with the embed service (`input_type: "document"`) and `POST /v2/collections/shared_docs/embeddings` (with `topic: "icicle-kb"`) with the same `embedding_model`. See the vector service's `docs/shared-collections.md`.
+
+**3. On this app**, set:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `KB_COLLECTION` | unset | Name of the shared collection, e.g. `shared_docs`. Unset = ICICLE Chat shows a setup note |
+| `KB_TOPIC` | unset | Only search passages filed under this topic, e.g. `icicle-kb` |
+| `KB_SEARCH_MODE` | `hybrid` | `hybrid` (meaning + keywords), `similarity`, `mmr` or `keyword`. Hybrid falls back to similarity on collections without a keyword index |
+| `KB_TOP_K` | `5` | Passages read per question |
+
+Before searching, the app checks that the collection exists, isn't empty, and was built with the same embedding model and vector size the embed service uses now. If any check fails, the tab explains why instead of returning unrelated passages. Each query also sends `embedding_model`, so the service rejects a mismatch too.
+
+In ICICLE Chat the RAG Lab's experiment settings don't apply: retrieval uses the values above, the conversation is always remembered, and answers aren't judged.
 
 ## Get a Tapis access token
 
@@ -97,8 +130,9 @@ A working in-browser RAG demo backed by your own document. The notebook surfaces
 - **AI model** — the list is fetched live from LiteLLM's `/v1/models` when you sign in, so it always matches what TACC actually hosts (audio models like `whisper-large-v3` are filtered out). The line under it shows the model's limits, read from LiteLLM's `/model/info`; models that don't publish limits use safe defaults.
 - **Answer length** — *Short* (~400 tokens), *Medium* (~1,200) or *Detailed* (~3,000, the default). The cap never exceeds the model's own maximum output, or half its context window, and shrinks further so the prompt and reply always fit. Each length also changes how the model is asked to write. If a reply still hits the cap, the answer is marked as cut off.
 - **🧠 Remember the conversation** — see [Take notes while you read](#take-notes-while-you-read-study-mode).
-- **🔧 Advanced options → Passages to read per question** (top-K) — how many passages to pull back per question. Raise it for broader context; lower it to keep prompts tight.
-- **🔧 Advanced options → How to pick passages** — the rerank method; see [Choose a rerank method](#choose-a-rerank-method).
+- **🔬 Experiment settings → Passages to read per question** (top-K) — how many passages to pull back per question. Raise it for broader context; lower it to keep prompts tight.
+- **🔬 Experiment settings → How to pick passages** — the rerank method; see [Choose a rerank method](#choose-a-rerank-method).
+- **🔬 Experiment settings → Checking answers** — turn the second-AI answer check on or off and choose the **checker model**. The model answering your questions is never offered as the checker; see [Score answers with an LLM judge](#score-answers-with-an-llm-judge-g-eval-and-log-to-mlflow).
 
 ## Manage collections and choose what to chat with
 
@@ -106,12 +140,14 @@ A working in-browser RAG demo backed by your own document. The notebook surfaces
 page numbers to click — showing its passage count, labels and vector dimension. The table's own
 toolbar lets you search and filter it.
 
-- **💬 Use in chat** — select **one** row to point the chat at it. An *Asking about …* line appears
+- **💬 Use in chat** — select **one** row to point the chat at it. That row is highlighted and marked
+  **💬 Selected** in the table, and a green *Now asking about …* banner appears
   above the chat with an **Only documents labelled** picker: **All labels**, or one label to narrow
   retrieval to a single document.
 - **Adding a document** also points the chat at the collection you just filled, filtered to the label you
   added it under.
-- **🗑️ Delete selected** — select **one or more** rows. Permanently removes your embeddings in them.
+- **🗑️ Delete selected…** — select **one or more** rows. A red confirmation lists them first, and only
+  **Yes, delete permanently** removes them. **Cancel** leaves everything as it was.
 - Until a collection is picked or ingested, the chat asks you to do one or the other.
 
 Collections are **private to your token**: the vector service keeps each user's collections
@@ -123,7 +159,7 @@ and both refer to the same collection.
 
 Plain vector search returns the top-K chunks by cosine similarity. Reranking asks the vector service
 for a wider shortlist (`max(20, 5 × top-K)` candidates) and reorders it before the top K reach the
-model. Pick one in *⚙️ Answer settings → 🔧 Advanced options → How to pick passages*:
+model. Pick one in *🔬 Experiment settings → How to pick passages*:
 
 | Method (label in the app) | What it does | Pick it when | Cost |
 | --- | --- | --- | --- |
@@ -147,12 +183,15 @@ reading. **📚 Study mode** (the switch beside **💬 Chat**) puts a notes pane
 2. Click **📤 Ask N questions**. With two or more queued you can tick **Answer them together in one
    reply** — one prompt, one retrieval, faster but less precise.
 3. A confirmation panel lists what will go out before anything is sent.
-4. **⬇️ Export session (.md)** downloads every question, answer and kept note. Chats aren't saved in
-   this release — closing the tab or letting the session expire loses them — so export anything you
-   want to keep.
+4. **⬇️ Download this run (.md)** downloads every question and answer, the setup each was answered
+   with (collection, model, answer length, passages, rerank method), any answer-check scores, and your
+   notes. Chats aren't saved in this release, so download anything you want to keep.
+   **🧹 Start a new conversation** clears the screen and the remembered turns.
 
 Both ways of asking feed one conversation. The question box stays at the top; the newest answer sits
-right under it and earlier questions are listed below that, newest first. The switch only shows
+right under it and earlier questions are listed below that, newest first. While an answer is being
+written, its question and a progress note take the newest-answer slot, so nothing above the chat moves.
+The switch only shows
 or hides the panel, so nothing is lost.
 
 By default the conversation **remembers itself**: the last three turns are folded into the prompt, so
@@ -181,8 +220,10 @@ per-stage latency (embed, retrieve, chat, judge), chunk count, answer length, to
 (`prompt_tokens`, `completion_tokens`, `total_tokens`) and whether the answer was cut off
 (`answer_truncated`).
 
-The judge defaults to a **different model family than the one that answered** — a model asked to
-grade its own output scores it generously. Override with `ICICLE_JUDGE_MODEL`.
+The checker is **never the model that answered**, because a model asked to grade its own output
+scores it generously. The answering model is left out of the checker list, and the default is
+`ICICLE_JUDGE_MODEL` (or the first other working model). With only one model available, answer
+checking is unavailable.
 
 ### Turning it on
 
@@ -305,8 +346,8 @@ The notebook is a thin client over three ICICLE Tapis services, glued together b
 
 | Step | Service | Endpoint | What happens |
 | --- | --- | --- | --- |
-| **1. Embed** | `icicleaiembedserver` | `POST /v1/embed` | Text → 1024-dim normalized vector (Qwen3-Embedding via `llama-cpp-python`). |
-| **2. Store / retrieve** | `icicleaivecserver` | `POST /v1/embeddings`, `POST /v1/retrieve`, `POST /v1/rerank`, `GET`/`DELETE /v1/collections` | FastAPI + Qdrant; private per-user collections, cosine search, and MMR / cosine-rescore / cross-encoder reranking. |
+| **1. Embed** | `icicleaiembedserver` | `POST /v1/embed` | Text → normalized vector (EmbeddingGemma 2, 768-dim, on onnxruntime; `GET /v1/model` reports the live model). |
+| **2. Store / retrieve** | `icicleaivecserver` | RAG Lab: `POST /v1/embeddings`, `POST /v1/retrieve`, `POST /v1/rerank`, `GET`/`DELETE /v1/collections`. ICICLE Chat: `GET /v2/collections?scope=shared`, `POST /v2/search` | FastAPI + Qdrant; private per-user collections, shared collections, cosine/hybrid search, and MMR / cosine-rescore / cross-encoder reranking. |
 | **3. Chat** | `litellm` | `POST /v1/chat/completions` | OpenAI-compatible proxy on the `tacc` tenant. Generates the answer, and runs the G-Eval judge. |
 
 Every request carries the same `X-Tapis-Token` (sent as both header and cookie), so authenticating once unlocks the whole pipeline — **including MLflow**, which is a Tapis-gated pod rather than a separate credential.
@@ -325,7 +366,8 @@ marimo gives a reactive, code-first notebook with first-class UI widgets (`mo.ui
 - **Reranking is a shortlist, not a second search.** The service retrieves `max(20, 5 × top-K)` candidates once and reorders them. That is enough headroom for reranking to change the answer, and small enough that the cross-encoder — one model pass per candidate — stays quick on CPU.
 - **The chat is scoped to a collection you pick, not to this session's ingest.** Collections persist on the vector service, so a returning user picks one and starts asking. Each answer records the collection and topic it actually searched.
 - **Chats live only in the browser session.** Nothing server-side stores the conversation in this release, which is why the export button sits right under the chat.
-- **Retrieved chunks are echoed under every answer** in a collapsible `<details>` block — the demo prioritizes legibility/auditability over a polished chat surface.
+- **Retrieved chunks are echoed under every answer** in a collapsible **📎 Sources** panel, built from marimo components rather than raw HTML `<details>`, so the markdown inside renders. The demo prioritizes legibility and auditability over a polished chat surface.
+- **Answering runs in a background thread.** A spinner in the cell output would sit above the chat and push the question box down. Instead, progress shows in the answer slot and problems appear as toasts.
 - **The pad batches questions behind a confirmation gate.** It is deliberately not a chat box: questions accumulate while you read, and the send is a two-step action so a stray click can't spend API calls.
 - **The chat surface is hand-rolled rather than `mo.ui.chat`.** That widget owns its history on the frontend with no Python-side injection, so batched questions could never join its conversation. Keeping history in `mo.state` gives one shared conversation, makes the Study mode switch a free re-render, and allows multi-turn memory.
 - **Answer evaluation is experimental and follows the G-Eval baseline.** The judge uses the structure from the G-Eval paper: a task introduction, the scoring criteria, evaluation steps the judge writes itself, then a score. The evaluation steps depend only on the criteria, so they are generated once per session and reused, as in the paper. G-Eval also weights each score by the probability of the score token. The notebook does this when the model returns token probabilities (`logprobs`), giving scores such as `4.28`, and otherwise uses the whole-number score the judge wrote. The `geval_mode` tag records which method was used. The evaluation can be customized: the judge model is set with `ICICLE_JUDGE_MODEL` or in the app, and the criteria for each dimension are defined in `GEVAL_DIMENSIONS` in the notebook.

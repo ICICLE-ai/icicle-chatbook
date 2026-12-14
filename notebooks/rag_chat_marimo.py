@@ -53,6 +53,20 @@ def _imports():
     # you only ever see your own embeddings. Use `topic` (set in the config
     # panel) to organize different documents within your collection.
     COLLECTION = "icicle-demo-collection"
+
+    # ICICLE Chat answers from one *shared* collection on the vector service (v2),
+    # declared there in SHARED_COLLECTIONS. Every signed-in user can search it;
+    # only its editors can add to it. KB_TOPIC narrows the search to the passages
+    # filed under that topic. Unset KB_COLLECTION = ICICLE Chat shows a setup note.
+    SHARED_COLLECTION = os.environ.get("KB_COLLECTION", "").strip()
+    SHARED_TOPIC = os.environ.get("KB_TOPIC", "").strip().rstrip(",").strip() or None
+    # similarity · hybrid · mmr · keyword (v2 /search modes). Hybrid mixes meaning
+    # and keyword match, and falls back to similarity on collections without a
+    # keyword index.
+    SHARED_SEARCH_MODE = (
+        os.environ.get("KB_SEARCH_MODE", "hybrid").strip().lower() or "hybrid"
+    )
+    SHARED_TOP_K = int(os.environ.get("KB_TOP_K", "5") or 5)
     return (
         Any,
         COLLECTION,
@@ -61,6 +75,10 @@ def _imports():
         LITELLM_BASE_URL,
         PORTAL_URL,
         Path,
+        SHARED_COLLECTION,
+        SHARED_SEARCH_MODE,
+        SHARED_TOPIC,
+        SHARED_TOP_K,
         ThreadPoolExecutor,
         VECTOR_BASE_URL,
         json,
@@ -76,7 +94,15 @@ def _imports():
 
 @app.cell(hide_code=True)
 def _title(
-    EMBED_BASE_URL, LITELLM_BASE_URL, Path, VECTOR_BASE_URL, mo
+    EMBED_BASE_URL,
+    LITELLM_BASE_URL,
+    MLFLOW_ENABLED,
+    MLFLOW_LOG_CONTENT,
+    MLFLOW_TRACING_ENABLED,
+    MLFLOW_TRACKING_URI,
+    Path,
+    VECTOR_BASE_URL,
+    mo,
 ):
     logo_path = Path(__file__).parent.parent / "assets" / "ICICLE_logo.jpg"
 
@@ -95,37 +121,58 @@ def _title(
     else:
         header = mo.md("# ICICLE AI Chatbook")
 
-    # Plain language up front; the service-level detail is one click away for
-    # the people who want it.
-    body = mo.md(
+    intro = mo.md(
         """
-        **Ask questions about your own documents and get answers drawn only from them.**
+        **Chat with ICICLE AI** to learn what the ICICLE AI Institute is building —
+        its components, services, and how to use them. Answers are drawn from a
+        shared ICICLE knowledge base, and each one shows the passages it used.
 
-        It takes three steps:
-
-        1. **Sign in** with your ICICLE (Tapis) account.
-        2. **Add a document** — paste text or upload a PDF, Word or text file.
-        3. **Ask questions** — the AI reads the most relevant parts of your
-           document and answers from those, telling you when the answer isn't there.
+        **Or open the RAG Lab** to try out retrieval-augmented generation (RAG) on
+        your own document: change how passages are cut and picked, compare AI
+        models, see an **LLM-as-a-judge (G-Eval)** score for every answer, and
+        **download your session** to keep the results.
         """
     )
+
+    # What is and isn't kept has to be said before anyone pastes anything. The
+    # MLflow line is driven by the same flags that turn the logging on, so the
+    # notice can't drift from what the app actually does.
+    _records_content = bool(
+        MLFLOW_LOG_CONTENT
+        and MLFLOW_TRACKING_URI
+        and (MLFLOW_ENABLED or MLFLOW_TRACING_ENABLED)
+    )
+    _notice = (
+        "🧪 **Experimental research setup.** We don't save your chat history — "
+        "use **⬇️ Download** under the chat to keep it. Documents you add in the "
+        "RAG Lab are stored as passages that are **not encrypted**, so don't add "
+        "anything confidential."
+    )
+    if _records_content:
+        _notice += (
+            " For research monitoring, questions, answers, passages and scores are "
+            "recorded on the ICICLE MLflow server."
+        )
+    notice = mo.callout(mo.md(_notice), kind="warn")
+
     behind_the_scenes = mo.accordion(
         {
-            "🔍 How does it work behind the scenes?": mo.md(
+            "**🔍 How does it work behind the scenes?**": mo.md(
                 f"""
-                Your document is split into small passages. Each passage is turned
+                Documents are split into small passages. Each passage is turned
                 into a list of numbers that captures its meaning (an *embedding*)
                 and saved. When you ask a question, the question is turned into
                 numbers the same way, the closest passages are found, and the AI
                 writes an answer using only those passages. This is called
-                *retrieval-augmented generation* (RAG).
+                *retrieval-augmented generation* (RAG). ICICLE Chat searches a
+                shared ICICLE collection; the RAG Lab searches your own.
 
                 Three **ICICLE AI Services** do the work — you can build your own
                 apps on them too:
 
                 | Step | Service | What it does | Links |
                 | --- | --- | --- | --- |
-                | **1. Embed** | `icicleaiembedserver` | Qwen3 text embeddings → 1024-dim vectors | [OpenAPI docs]({EMBED_BASE_URL}/docs) |
+                | **1. Embed** | `icicleaiembedserver` | Text → embedding vectors (EmbeddingGemma 2, 768 numbers) | [OpenAPI docs]({EMBED_BASE_URL}/docs) |
                 | **2. Store / retrieve** | `icicleaivecserver` | Qdrant-backed vector store + retrieval | [OpenAPI docs]({VECTOR_BASE_URL}/docs) |
                 | **3. Chat** | `litellm` | OpenAI-compatible proxy; generates answers from the passages | [Models]({LITELLM_BASE_URL}/v1/models) |
 
@@ -135,8 +182,37 @@ def _title(
         }
     )
 
-    mo.vstack([header, body, behind_the_scenes], gap=1)
+    mo.vstack([header, intro, notice, behind_the_scenes], gap=1)
     return
+
+
+@app.cell(hide_code=True)
+def _app_mode(mo):
+    # Tabs rather than a radio: they read as a two-way switch. The tab bodies are
+    # one line on what each mode is for; everything else on the page follows
+    # `lab_mode` (next cell). Kept free of other inputs so it is built once and the
+    # choice survives every re-run.
+    CHAT_TAB, LAB_TAB = "💬 Chat with ICICLE AI", "🧪 RAG Lab"
+    app_mode = mo.ui.tabs(
+        {
+            CHAT_TAB: mo.md(
+                "_Ask anything about ICICLE — pick an AI model and start chatting._"
+            ),
+            LAB_TAB: mo.md(
+                "_Bring your own document, tune the RAG pipeline, and see how each "
+                "answer scores._"
+            ),
+        },
+        value=CHAT_TAB,
+    )
+    app_mode
+    return LAB_TAB, app_mode
+
+
+@app.cell(hide_code=True)
+def _mode_flag(LAB_TAB, app_mode):
+    lab_mode = app_mode.value == LAB_TAB
+    return (lab_mode,)
 
 
 @app.cell(hide_code=True)
@@ -286,7 +362,7 @@ def _token_input(SHOW_TOKEN_INPUT, mo, os, token_steps):
     _step = mo.md("## Step 1 · Sign in")
     if SHOW_TOKEN_INPUT:
         _how = mo.accordion(
-            {"🔑 Where do I get my access token? (click to expand)": token_steps}
+            {"**🔑 Where do I get my access token?**": token_steps}
         )
         _ui = mo.vstack(
             [
@@ -303,7 +379,7 @@ def _token_input(SHOW_TOKEN_INPUT, mo, os, token_steps):
     else:
         _fallback = mo.accordion(
             {
-                "🔑 Session expired? Paste a token instead (click to expand)": mo.vstack(
+                "**🔑 Session expired? Paste a token instead**": mo.vstack(
                     [token_steps, token_input]
                 )
             }
@@ -340,6 +416,9 @@ def _token_status(
     chat_models = list(FALLBACK_MODELS)
     # model id -> {"context", "max_output"} in tokens; empty when unpublished.
     model_limits = {}
+    # The embed service's own model name and size: ICICLE Chat checks them
+    # against the shared collection's declared model before searching it.
+    embed_model_info = {}
 
     def _fetch_models(tok):
         """GET /v1/models → (ids, error). Doubles as a tacc-tenant token check.
@@ -479,6 +558,7 @@ def _token_status(
             if resp.status_code == 200:
                 model_info = resp.json()
                 token = raw
+                embed_model_info = model_info if isinstance(model_info, dict) else {}
                 found, models_error = _fetch_models(raw)
                 if found:
                     chat_models = found
@@ -547,7 +627,7 @@ def _token_status(
             )
 
     _status
-    return chat_models, model_limits, token
+    return chat_models, embed_model_info, model_limits, token
 
 
 @app.cell(hide_code=True)
@@ -1164,6 +1244,107 @@ def _helpers(
             raise RuntimeError(f"[{resp.status_code}] {resp.text[:200]}")
         return resp.json().get("deleted", 0)
 
+    def _problem(resp) -> tuple[str, str]:
+        """(code, detail) from a v2 problem document, or ("", text)."""
+        try:
+            body = resp.json()
+            return str(body.get("code") or ""), str(body.get("detail") or body)[:300]
+        except ValueError:
+            return "", resp.text[:300]
+
+    def get_shared_collection(token: str, name: str) -> dict | None:
+        """GET /v2/collections?scope=shared → that collection's summary, or None.
+
+        The summary carries `points`, `vector_dim`, `hybrid_enabled` and the
+        declared `embedding_model` — what a client needs to query it correctly.
+        Raises when the service has no v2 API or rejects the call.
+        """
+        offset = 0
+        while offset is not None:
+            resp = requests.get(
+                f"{VECTOR_BASE_URL}/v2/collections",
+                params={"scope": "shared", "limit": 100, "offset": offset},
+                headers={"X-Tapis-Token": token},
+                cookies={"X-Tapis-Token": token},
+                timeout=60,
+                allow_redirects=False,
+            )
+            if resp.status_code == 404:
+                raise RuntimeError(
+                    "the vector service has no v2 API yet (GET /v2/collections → 404)"
+                )
+            if resp.status_code != 200:
+                raise RuntimeError(f"[{resp.status_code}] {_problem(resp)[1]}")
+            body = resp.json()
+            for c in body.get("collections") or []:
+                if c.get("collection") == name:
+                    return c
+            offset = body.get("next_offset")
+        return None
+
+    def search_v2(
+        token: str,
+        *,
+        collection: str,
+        query_embedding: list[float],
+        query_text: str,
+        top_k: int,
+        mode: str = "hybrid",
+        embedding_model: str | None = None,
+        topic: str | None = None,
+    ) -> list[dict]:
+        """POST /v2/search. `embedding_model` lets the service reject a query
+        embedded with a different model than the collection was built with
+        (409), instead of returning confident nonsense."""
+        payload: dict[str, Any] = {
+            "collection": collection,
+            "mode": mode,
+            "query_embedding": query_embedding,
+            "query_text": query_text,
+            "top_k": top_k,
+        }
+        if embedding_model:
+            payload["embedding_model"] = embedding_model
+        if topic:
+            payload["filter"] = {"topic": topic}
+        resp = requests.post(
+            f"{VECTOR_BASE_URL}/v2/search",
+            headers={"X-Tapis-Token": token, "Content-Type": "application/json"},
+            cookies={"X-Tapis-Token": token},
+            json=payload,
+            timeout=120,
+            allow_redirects=False,
+        )
+        code, detail = _problem(resp) if resp.status_code != 200 else ("", "")
+        # Collections made before v2 have no keyword index: plain similarity works.
+        if code == "sparse_index_missing" and mode in ("hybrid", "keyword"):
+            return search_v2(
+                token,
+                collection=collection,
+                query_embedding=query_embedding,
+                query_text=query_text,
+                top_k=top_k,
+                mode="similarity",
+                embedding_model=embedding_model,
+                topic=topic,
+            )
+        if code == "embedding_model_mismatch":
+            raise RuntimeError(
+                "the shared collection was built with a different embedding model "
+                f"than the embed service uses now — {detail}"
+            )
+        if resp.status_code == 404:
+            raise RuntimeError(f"shared collection `{collection}` was not found")
+        if resp.status_code != 200:
+            raise RuntimeError(f"Search failed [{resp.status_code}]: {detail}")
+        hits = resp.json().get("results", [])
+        # A point may carry its passage in `text` rather than `chunks`; the
+        # prompt and the Sources panel both read `chunks`.
+        for h in hits:
+            if not h.get("chunks") and h.get("text"):
+                h["chunks"] = [h["text"]]
+        return hits
+
     def litellm_chat(
         token: str,
         model: str,
@@ -1300,41 +1481,6 @@ def _helpers(
         )
         return messages
 
-    def format_answer_md(
-        answer: str,
-        results: list[dict],
-        *,
-        collection: str,
-        topic: str | None,
-        top_k: int,
-        rerank: str | None = None,
-    ) -> str:
-        """Answer + provenance footer + the collapsible retrieved-chunks block."""
-
-        def _scores(r: dict) -> str:
-            cosine = f"score `{r.get('score'):.3f}`"
-            if isinstance(r.get("rerank_score"), (int, float)):
-                return f"rerank `{r['rerank_score']:.3f}`, {cosine}"
-            return cosine
-
-        retrieved_summary = "\n".join(
-            f"- _Passage {i}_ ({_scores(r)}): "
-            f"{' '.join(r.get('chunks') or [])[:200]}…"
-            for i, r in enumerate(results, start=1)
-            if isinstance(r.get("score"), (int, float))
-        )
-        topic_suffix = f", topic `{topic}`" if topic else ""
-        rerank_suffix = f" Passages picked with `{rerank}`." if rerank else ""
-        return (
-            f"{answer}\n\n"
-            f"---\n"
-            f"_Based on {len(results)} passage{'' if len(results) == 1 else 's'} "
-            f"from `{collection}`{topic_suffix}._\n\n"
-            f"<details><summary>📎 Show the passages this answer used</summary>\n\n"
-            f"Higher scores mean a closer match to your question.{rerank_suffix}\n\n"
-            f"{retrieved_summary}\n\n</details>"
-        )
-
     def build_context_block(results: list[dict]) -> str:
         """The retrieved chunks, formatted as the context the model is grounded on."""
         blocks = []
@@ -1358,8 +1504,13 @@ def _helpers(
         answer_style: str = "long",
         max_tokens: int = 3000,
         context_window: int | None = None,
+        search: dict | None = None,
     ) -> dict[str, Any]:
         """One full RAG round-trip: embed the question → retrieve → chat.
+
+        `search`, when given (`{"mode", "embedding_model"}`), queries a shared
+        collection through the v2 `/search` endpoint instead of the v1
+        retrieve/rerank calls used for personal collections.
 
         `max_tokens` caps the reply; `context_window`, when the model publishes
         one, shrinks that cap further so prompt + reply always fit.
@@ -1402,6 +1553,7 @@ def _helpers(
                 answer_style=answer_style,
                 max_tokens=max_tokens,
                 context_window=context_window,
+                search=search,
                 timings=timings,
                 blank=blank,
             )
@@ -1430,6 +1582,7 @@ def _helpers(
         answer_style: str,
         max_tokens: int,
         context_window: int | None,
+        search: dict | None,
         timings: dict,
         blank: dict,
     ) -> dict[str, Any]:
@@ -1459,7 +1612,18 @@ def _helpers(
                 "RETRIEVER",
                 {"query": question, "top_k": top_k, "rerank": rerank or "none"},
             ) as _sp:
-                if rerank:
+                if search:
+                    results = search_v2(
+                        token,
+                        collection=collection,
+                        query_embedding=query_vec,
+                        query_text=question,
+                        top_k=top_k,
+                        mode=search.get("mode") or "hybrid",
+                        embedding_model=search.get("embedding_model"),
+                        topic=topic,
+                    )
+                elif rerank:
                     results = rerank_chunks(
                         token=token,
                         query_embedding=query_vec,
@@ -1540,12 +1704,13 @@ def _helpers(
         call_embed,
         chunk_by_token_budget,
         delete_collection,
-        format_answer_md,
         get_collection,
+        get_shared_collection,
         list_collections,
         litellm_chat,
         rerank_chunks,
         retrieve_chunks,
+        search_v2,
         store_chunk,
     )
 
@@ -1579,53 +1744,49 @@ def _file_helpers():
 
 @app.cell(hide_code=True)
 def _doc_input(COLLECTION, mo):
-    sample_text = (
-        "Led by The Ohio State University, the U.S. National Science Foundation "
-        "funded AI institute for Intelligent Cyberinfrastructure with Computational "
-        "Learning in the Environment (ICICLE) will build the next generation of "
-        "Cyberinfrastructure to render Artificial Intelligence (AI) more accessible "
-        "to everyone and drive its further democratization in the larger society.\n\n"
-        "The widespread adoption of Artificial Intelligence (AI) fueling advances in "
-        "science, education, and commerce has been driven not only by the ability to "
-        "aggregate data from a wide range of sources, but also by the availability of "
-        "increasingly powerful Cyberinfrastructure (CI) supporting AI advances. As CI "
-        "becomes more complex and heterogeneous, end users of the technology face a "
-        "bewildering set of choices in applying AI to leverage insightful analytics, "
-        "modeling complex systems, or enabling automation.\n\n"
-        "To use services and applications, log on to: https://icicleai.tapis.io/"
-    )
+    # Starts empty on purpose: a pre-filled example got ingested by people who
+    # didn't notice it was there.
     document_input = mo.ui.text_area(
-        value=sample_text,
-        placeholder="Paste any text — a PDF excerpt, a wiki page, meeting notes, anything…",
-        rows=10,
+        value="",
+        placeholder="Paste any text here — an article, a report section, meeting notes…",
+        rows=8,
         full_width=True,
-        label="**📄 Paste text** (an example is filled in — replace it with your own)",
+        label="**📄 Paste text**",
     )
     file_upload = mo.ui.file(
         filetypes=[".pdf", ".docx", ".txt", ".md"],
         multiple=False,
         kind="area",
         max_size=2 * 1024 * 1024,  # 2 MB cap, enforced client-side
-        label="…or upload a file (PDF, Word, TXT or Markdown, up to 2 MB). A file is used instead of the text box.",
+        label="**📎 …and/or upload a file** — PDF, Word, TXT or Markdown, up to 2 MB",
     )
     ingest_button = mo.ui.run_button(label="🚀 Add document", kind="success")
     # A new name creates a new collection; an existing one adds to it.
-    ingest_collection = mo.ui.text(value=COLLECTION, label="Save into collection")
+    ingest_collection = mo.ui.text(value=COLLECTION, label="**Save into collection**")
 
-    mo.vstack(
+    doc_input_view = mo.vstack(
         [
             mo.md(
                 "## Step 2 · Add a document\n\n"
-                "Paste text or upload a file, then click **🚀 Add document**. "
-                "Already added one before? Skip this and pick it from "
+                "Paste text, upload a file, or both — then click **🚀 Add document**. "
+                "Added one before? Skip this and pick it from "
                 "**🗂️ Your saved collections** below."
             ),
             document_input,
             file_upload,
-            mo.hstack([ingest_button, ingest_collection], justify="start", align="center"),
-        ]
+            mo.hstack([ingest_button, ingest_collection], justify="start", align="end", gap=1),
+        ],
+        gap=0.75,
     )
-    return document_input, file_upload, ingest_button, ingest_collection
+    return doc_input_view, document_input, file_upload, ingest_button, ingest_collection
+
+
+@app.cell(hide_code=True)
+def _doc_input_shown(doc_input_view, lab_mode):
+    # Shown only in the RAG Lab. A separate cell so switching modes re-renders
+    # this, not the inputs it holds — which would reset them.
+    doc_input_view if lab_mode else None
+    return
 
 
 @app.cell(hide_code=True)
@@ -1634,18 +1795,18 @@ def _ingest_options(COLLECTION, mo):
     # model health check lands, and these must not reset under the user.
     topic = mo.ui.text(
         value="general",
-        label="**Label** for this document (optional — e.g. `paper-2024`, `notes`)",
+        label="**Label for this document** (optional — e.g. `paper-2024`, `notes`)",
         full_width=True,
     )
     max_chunk_tokens = mo.ui.slider(
-        start=100, stop=600, step=50, value=300, label="Passage size (tokens)"
+        start=100, stop=600, step=50, value=300, label="**Passage size** (tokens)"
     )
     overlap_tokens = mo.ui.slider(
-        start=0, stop=150, step=10, value=50, label="Overlap between passages (tokens)"
+        start=0, stop=150, step=10, value=50, label="**Overlap between passages** (tokens)"
     )
-    mo.accordion(
+    ingest_options_view = mo.accordion(
         {
-            "🔧 Advanced options for adding documents": mo.vstack(
+            "**🔧 Advanced options for adding documents**": mo.vstack(
                 [
                     mo.md(
                         "The document is split into passages before it is saved. "
@@ -1668,7 +1829,15 @@ def _ingest_options(COLLECTION, mo):
             )
         }
     )
-    return max_chunk_tokens, overlap_tokens, topic
+    return ingest_options_view, max_chunk_tokens, overlap_tokens, topic
+
+
+@app.cell(hide_code=True)
+def _ingest_options_shown(ingest_options_view, lab_mode):
+    # Shown only in the RAG Lab. A separate cell so switching modes re-renders
+    # this, not the inputs it holds — which would reset them.
+    ingest_options_view if lab_mode else None
+    return
 
 
 @app.cell(hide_code=True)
@@ -1694,113 +1863,119 @@ def _ingest(
     # This cell deliberately avoids `mo.stop`: `ingested` has to be bound on
     # every path, because the collections list keys off it to re-fetch, and a
     # stopped cell would leave it (and everything below it) un-run.
-    def _resolve_source():
-        """→ (text, label, error_output); exactly one of text / error is set."""
+    def _resolve_sources():
+        """→ (sources, error_output). Text box, file, or both — each becomes its
+        own document, so retrieval can tell them apart by `source`."""
+        sources = []
         uploaded = file_upload.value
         if uploaded:
-            # An uploaded file takes priority over the pasted text box.
             upload = uploaded[0]
             if len(upload.contents) > MAX_UPLOAD_BYTES:
-                return "", "", mo.callout(
+                return [], mo.callout(
                     f"❌ **`{upload.name}` is too large** "
-                    f"({len(upload.contents) / 1_048_576:.1f} MB). Limit is 2 MB — "
+                    f"({len(upload.contents) / 1_048_576:.1f} MB). The limit is 2 MB — "
                     "upload a smaller file or paste an excerpt instead.",
                     kind="danger",
                 )
             try:
-                text = extract_text_from_file(upload.name, upload.contents).strip()
+                file_text = extract_text_from_file(upload.name, upload.contents).strip()
             except Exception as exc:
-                return "", "", mo.callout(
+                return [], mo.callout(
                     f"❌ **Couldn't read `{upload.name}`:** {exc}", kind="danger"
                 )
-            if not text:
-                return "", "", mo.callout(
-                    f"❌ **No extractable text in `{upload.name}`.** "
-                    "Scanned/image-only PDFs have no text layer — paste the text instead.",
+            if not file_text:
+                return [], mo.callout(
+                    f"❌ **No text found in `{upload.name}`.** Scanned or image-only "
+                    "PDFs have no text layer — paste the text instead.",
                     kind="warn",
                 )
-            return text, upload.name, None
+            sources.append((file_text, upload.name))
 
-        text = document_input.value.strip()
-        if not text:
-            return "", "", mo.callout(
-                "Paste some text or upload a file first.", kind="warn"
+        pasted = document_input.value.strip()
+        if pasted:
+            sources.append((pasted, "pasted text"))
+
+        if not sources:
+            return [], mo.callout(
+                mo.md("**Nothing to add yet.** Paste some text, upload a file, or both."),
+                kind="warn",
             )
-        return text, "pasted text", None
+        return sources, None
 
     ingested = 0
 
     if token is None:
         ingest_summary = mo.callout(
-            mo.md(
-                "🔒 **Sign in first (Step 1)** to add documents."
-            ),
-            kind="danger",
+            mo.md("🔒 **Sign in first (Step 1)** to add documents."), kind="danger"
         )
     elif not ingest_button.value:
         ingest_summary = mo.md("")
     elif not collection_slug(ingest_collection.value):
         ingest_summary = mo.callout(
-            "Name the collection to ingest into (letters or digits).", kind="warn"
+            "Name the collection to save into (letters or digits).", kind="warn"
         )
     else:
-        _text_to_ingest, _source_label, _source_error = _resolve_source()
+        _sources, _source_error = _resolve_sources()
         if _source_error is not None:
             ingest_summary = _source_error
         else:
-            _chunks = chunk_by_token_budget(
-                _text_to_ingest, max_chunk_tokens.value, overlap_tokens.value
-            )
-            _doc_id = str(uuid.uuid4())
+            _plan = [
+                (label, str(uuid.uuid4()), chunk_by_token_budget(
+                    text, max_chunk_tokens.value, overlap_tokens.value
+                ))
+                for text, label in _sources
+            ]
+            _total = sum(len(chunks) for _, _, chunks in _plan)
             _failures: list[str] = []
 
             with mo.status.progress_bar(
-                total=len(_chunks),
+                total=_total,
                 title="Reading and saving your document",
-                remove_on_exit=False,
+                remove_on_exit=True,
             ) as _ingest_bar:
-                for _idx, _chunk in enumerate(_chunks):
-                    try:
-                        _vec = call_embed(token, _chunk, input_type="document")
-                        store_chunk(
-                            token=token,
-                            embedding=_vec,
-                            chunk_text=_chunk,
-                            collection=ingest_collection.value.strip(),
-                            topic=topic.value,
-                            metadata={
-                                "doc_id": _doc_id,
-                                "chunk_index": _idx,
-                                "chunk_count": len(_chunks),
-                                "source": _source_label,
-                            },
-                        )
-                    except Exception as exc:
-                        _failures.append(f"❌ Chunk {_idx + 1}: {exc}")
-                    _ingest_bar.update()
+                for _label, _doc_id, _chunks in _plan:
+                    for _idx, _chunk in enumerate(_chunks):
+                        try:
+                            _vec = call_embed(token, _chunk, input_type="document")
+                            store_chunk(
+                                token=token,
+                                embedding=_vec,
+                                chunk_text=_chunk,
+                                collection=ingest_collection.value.strip(),
+                                topic=topic.value,
+                                metadata={
+                                    "doc_id": _doc_id,
+                                    "chunk_index": _idx,
+                                    "chunk_count": len(_chunks),
+                                    "source": _label,
+                                },
+                            )
+                        except Exception as exc:
+                            _failures.append(f"- `{_label}`, passage {_idx + 1}: {exc}")
+                        _ingest_bar.update()
 
+            ingested = _total - len(_failures)
+            _what = " and ".join(f"`{label}`" for label, _, _ in _plan)
             if _failures:
                 ingest_summary = mo.callout(
                     mo.md(
-                        f"**Saved {len(_chunks) - len(_failures)} of {len(_chunks)} passages.**\n\n"
-                        + "\n".join(_failures)
+                        f"**Saved {ingested} of {_total} passages** from {_what}. "
+                        "These failed:\n\n" + "\n".join(_failures)
                     ),
                     kind="danger",
                 )
             else:
                 ingest_summary = mo.callout(
                     mo.md(
-                        f"**🎉 Document added** — saved as {len(_chunks)} passages. "
-                        f"You can ask about it in **Step 3** below.\n\n"
-                        f"- Source: `{_source_label}`\n"
-                        f"- Collection: `{collection_slug(ingest_collection.value)}`\n"
-                        f"- Label: `{topic.value or '(none)'}`"
+                        f"**🎉 Document added** — {_what} saved as {_total} passages in "
+                        f"`{collection_slug(ingest_collection.value)}`"
+                        f"{f' (label `{topic.value}`)' if topic.value.strip() else ''}. "
+                        "You can ask about it in **Step 3** below."
                     ),
                     kind="success",
                 )
-            ingested = len(_chunks) - len(_failures)
             if ingested:
-                # Chat with what was just ingested, scoped to its topic.
+                # Chat with what was just added, scoped to its label.
                 set_chat_target(
                     {
                         "collection": collection_slug(ingest_collection.value),
@@ -1808,8 +1983,15 @@ def _ingest(
                     }
                 )
 
-    ingest_summary
-    return (ingested,)
+    return ingest_summary, ingested
+
+
+@app.cell(hide_code=True)
+def _ingest_summary_shown(ingest_summary, lab_mode):
+    # Shown only in the RAG Lab. A separate cell so switching modes re-renders
+    # this, not the inputs it holds — which would reset them.
+    ingest_summary if lab_mode else None
+    return
 
 
 @app.cell(hide_code=True)
@@ -1822,6 +2004,8 @@ def _collections_state(mo, re):
     # What the chat searches: {"collection", "topic"}, or None until you pick a
     # saved collection or ingest one. Self-loops for the same reason as the page.
     get_chat_target, set_chat_target = mo.state(None, allow_self_loops=True)
+    # Names staged for deletion behind a confirmation, or None.
+    get_del_pending, set_del_pending = mo.state(None)
     COLLECTIONS_PAGE_SIZE = 3
 
     def collection_slug(name: str) -> str:
@@ -1837,8 +2021,10 @@ def _collections_state(mo, re):
         get_coll_notice,
         get_coll_page,
         get_coll_refresh,
+        get_del_pending,
         set_coll_notice,
         set_chat_target,
+        set_del_pending,
         set_coll_page,
         set_coll_refresh,
     )
@@ -1878,9 +2064,12 @@ def _collections_fetch(
 def _collections_view(
     COLLECTIONS_PAGE_SIZE,
     coll_page,
+    collection_slug,
     collections_error,
     collections_total,
+    get_chat_target,
     get_coll_notice,
+    get_del_pending,
     mo,
     set_coll_page,
     set_coll_refresh,
@@ -1891,30 +2080,43 @@ def _collections_view(
     _pages = max(1, -(-_total // COLLECTIONS_PAGE_SIZE))
     _page = coll_page
     _start = _page * COLLECTIONS_PAGE_SIZE
+    _active = collection_slug((get_chat_target() or {}).get("collection") or "")
     _rows = [
         {
+            "In chat": "💬 Selected" if collection_slug(c.get("collection")) == _active else "",
             "Collection": c.get("collection"),
             "Passages": c.get("points", 0),
             # The service caps topics at 100 and flags the cut with `truncated`.
             "Labels": (", ".join(c.get("topics") or []) or "—")
             + (" …" if c.get("truncated") else ""),
-            "Dim": c.get("vector_dim") or "—",
         }
         for c in user_collections
     ]
+    _active_rows = {str(i) for i, r in enumerate(_rows) if r["In chat"]}
+
+    def _highlight(row_id, _column, _value):
+        # The collection the chat is using stands out, so it's never in doubt.
+        if str(row_id) in _active_rows:
+            return {"backgroundColor": "rgba(34, 197, 94, 0.16)", "fontWeight": "600"}
+        return {}
 
     # Paging is ours (numbered buttons below), so the table's own is off.
     # Always built, so the actions cell below can read it on every path.
-    collections_table = mo.ui.table(_rows, selection="multi", pagination=False)
+    collections_table = mo.ui.table(
+        _rows, selection="multi", pagination=False, style_cell=_highlight
+    )
     use_in_chat_button = mo.ui.run_button(
         label="💬 Use in chat",
-        tooltip="Ask questions about the selected collection.",
+        kind="success",
+        tooltip="Ask questions about the selected collection (select exactly one).",
     )
     delete_collections_button = mo.ui.run_button(
-        label="🗑️ Delete selected",
+        label="🗑️ Delete selected…",
         kind="danger",
-        tooltip="Permanently deletes the selected collections.",
+        tooltip="You'll be asked to confirm before anything is deleted.",
     )
+    confirm_delete_button = mo.ui.run_button(label="Yes, delete permanently", kind="danger")
+    cancel_delete_button = mo.ui.run_button(label="Cancel")
 
     _refresh = mo.ui.button(
         label="🔄 Refresh", on_click=lambda _: set_coll_refresh(lambda n: n + 1)
@@ -1929,10 +2131,11 @@ def _collections_view(
     ]
 
     _notice = get_coll_notice()
+    _pending = get_del_pending()
     _heading = mo.md(
         "### 🗂️ Your saved collections\n\n"
-        "_Documents you added earlier are kept here. Select one and click "
-        "**💬 Use in chat** to ask about it._"
+        "Documents you added earlier are kept here. **Select one** and click "
+        "**💬 Use in chat** to ask about it — the one in use is highlighted."
     )
     if not token:
         _body = mo.md("_Sign in (Step 1) to see your saved collections._")
@@ -1967,45 +2170,109 @@ def _collections_view(
                 ),
             ]
         )
-    mo.vstack(
+
+    if _pending:
+        _confirm = mo.callout(
+            mo.vstack(
+                [
+                    mo.md(
+                        "**⚠️ Permanently delete "
+                        + ", ".join(f"`{n}`" for n in _pending)
+                        + "?** Every passage saved in "
+                        + ("it" if len(_pending) == 1 else "them")
+                        + " is removed. This can't be undone."
+                    ),
+                    mo.hstack(
+                        [confirm_delete_button, cancel_delete_button],
+                        justify="start",
+                        gap=0.5,
+                    ),
+                ],
+                gap=0.5,
+            ),
+            kind="danger",
+        )
+    else:
+        _confirm = mo.md("")
+
+    collections_view = mo.vstack(
         [
             _heading,
             _body,
+            _confirm,
             mo.callout(mo.md(_notice[1]), kind=_notice[0]) if _notice else mo.md(""),
         ]
     )
-    return collections_table, delete_collections_button, use_in_chat_button
+    return (
+        cancel_delete_button,
+        collections_table,
+        collections_view,
+        confirm_delete_button,
+        delete_collections_button,
+        use_in_chat_button,
+    )
+
+
+@app.cell(hide_code=True)
+def _collections_view_shown(collections_view, lab_mode):
+    # Shown only in the RAG Lab. A separate cell so switching modes re-renders
+    # this, not the inputs it holds — which would reset them.
+    collections_view if lab_mode else None
+    return
 
 
 @app.cell(hide_code=True)
 def _collections_actions(
+    cancel_delete_button,
     collections_table,
+    confirm_delete_button,
     delete_collection,
     delete_collections_button,
+    get_del_pending,
     mo,
     set_chat_target,
     set_coll_notice,
     set_coll_refresh,
+    set_del_pending,
     token,
     use_in_chat_button,
 ):
     mo.stop(
-        not token or not (use_in_chat_button.value or delete_collections_button.value)
+        not token
+        or not (
+            use_in_chat_button.value
+            or delete_collections_button.value
+            or confirm_delete_button.value
+            or cancel_delete_button.value
+        )
     )
     _selected = [row["Collection"] for row in collections_table.value]
 
     if use_in_chat_button.value:
         if len(_selected) != 1:
-            set_coll_notice(("warn", "Select exactly one collection to chat with."))
+            set_coll_notice(
+                ("warn", "Select **exactly one** collection, then click **💬 Use in chat**.")
+            )
         else:
             set_chat_target({"collection": _selected[0], "topic": None})
+            set_coll_notice(
+                ("success", f"✅ Now asking about **`{_selected[0]}`** — go to **Step 3** below.")
+            )
+    elif delete_collections_button.value:
+        # Two steps: this only stages the names; the confirm button deletes.
+        if not _selected:
+            set_coll_notice(("warn", "Select at least one collection to delete."))
+        else:
+            set_del_pending(_selected)
             set_coll_notice(None)
-    elif not _selected:
-        set_coll_notice(("warn", "Select at least one collection to delete."))
+    elif cancel_delete_button.value:
+        set_del_pending(None)
+        set_coll_notice(("info", "Nothing was deleted."))
     else:
+        _names = get_del_pending() or []
         _done, _failed = [], []
         with mo.status.spinner(title="Deleting…"):
-            for _name in _selected:
+            for _name in _names:
                 try:
                     _done.append(f"`{_name}` ({delete_collection(token, _name)} passages)")
                 except Exception as exc:
@@ -2015,27 +2282,96 @@ def _collections_actions(
             _lines.append("🗑️ Deleted " + ", ".join(_done) + ".")
         if _failed:
             _lines.append("❌ Failed — " + "; ".join(_failed))
+        set_del_pending(None)
         set_coll_notice(("danger" if _failed else "success", "\n\n".join(_lines)))
         set_coll_refresh(lambda n: n + 1)
     return
 
 
 @app.cell(hide_code=True)
-def _chat_section(mo):
-    mo.md("""
-    ## Step 3 · Ask questions
+def _chat_section(lab_mode, mo):
+    if lab_mode:
+        _md = mo.md("""
+        ## Step 3 · Ask questions
 
-    Type a question about your document and click **Ask**. The AI answers using
-    only the passages it finds in your document — under each answer you can open
-    the exact passages it used. Your newest answer appears right under the
-    question box; earlier questions are listed below it.
-    """)
+        Type a question about your document and click **Ask**. The AI answers using
+        only the passages it finds in your document — under each answer you can open
+        the exact passages it used. Your newest answer appears right under the
+        question box; earlier questions are listed below it.
+        """)
+    else:
+        _md = mo.md("""
+        ## Step 2 · Chat with ICICLE AI
+
+        Pick an AI model and ask anything about ICICLE — what it is, its
+        components and services, and how to use them. Under each answer,
+        **📎 Sources** shows the passages it was based on.
+        """)
+    _md
     return
 
 
 @app.cell(hide_code=True)
+def _shared_kb(SHARED_COLLECTION, embed_model_info, get_shared_collection, token):
+    """The shared ICICLE collection ICICLE Chat searches: its summary, or why
+    it can't be used. Looked up once per sign-in, not on every mode switch."""
+    shared_kb, shared_kb_problem = None, None
+    if not SHARED_COLLECTION:
+        shared_kb_problem = (
+            "ICICLE Chat isn't set up on this server yet: no shared collection is "
+            "configured (`KB_COLLECTION`)."
+        )
+    elif token:
+        try:
+            shared_kb = get_shared_collection(token, SHARED_COLLECTION)
+            if shared_kb is None:
+                shared_kb_problem = (
+                    f"The shared collection `{SHARED_COLLECTION}` isn't declared on "
+                    "the vector service."
+                )
+        except Exception as exc:
+            shared_kb_problem = f"Couldn't reach the shared ICICLE collection: {exc}."
+        # Same-size vectors from a different model would search without error and
+        # return unrelated passages, so a mismatch is a hard stop.
+        _embed_model = embed_model_info.get("model")
+        _embed_dim = embed_model_info.get("dim")
+        if shared_kb and _embed_dim and shared_kb.get("vector_dim") not in (None, _embed_dim):
+            shared_kb_problem = (
+                f"The shared collection holds {shared_kb['vector_dim']}-number "
+                f"vectors, but the embed service makes {_embed_dim}."
+            )
+            shared_kb = None
+        elif (
+            shared_kb
+            and _embed_model
+            and shared_kb.get("embedding_model") not in (None, "", _embed_model)
+        ):
+            shared_kb_problem = (
+                f"The shared collection was built with `{shared_kb['embedding_model']}`, "
+                f"but the embed service runs `{_embed_model}`."
+            )
+            shared_kb = None
+        elif shared_kb is not None and not shared_kb.get("points"):
+            shared_kb_problem = (
+                f"The shared collection `{SHARED_COLLECTION}` is empty — nothing "
+                "has been added to it yet."
+            )
+            shared_kb = None
+    return shared_kb, shared_kb_problem
+
+
+@app.cell(hide_code=True)
 def _chat_scope(
-    get_chat_target, get_coll_refresh, get_collection, ingested, mo, set_chat_target, token
+    SHARED_TOPIC,
+    get_chat_target,
+    get_coll_refresh,
+    get_collection,
+    ingested,
+    lab_mode,
+    mo,
+    set_chat_target,
+    shared_kb,
+    token,
 ):
     """Which collection (and topic) the chat searches — the bridge between the
     collections list / ingest above and the chat below."""
@@ -2045,38 +2381,64 @@ def _chat_scope(
     ingested  # noqa: B018 — referenced only so an ingest re-fetches the target
     _target = get_chat_target()
     _info = None
-    if token and _target:
+    if lab_mode and token and _target:
         try:
             _info = get_collection(token, _target["collection"])
         except Exception:
             _info = None
-    # A collection that has since been deleted (or can't be fetched) can't be
-    # chatted with, so it counts as nothing picked.
-    chat_collection = _info["collection"] if _info else None
     _topics = list(_info.get("topics") or []) if _info else []
-    chat_topic = _target.get("topic") if _target and _target.get("topic") in _topics else None
 
-    _topic_select = mo.ui.dropdown(
-        options={"All labels": "", **{t: t for t in _topics}},
-        value=chat_topic or "All labels",
-        label="Only documents labelled",
-        on_change=lambda v: set_chat_target(lambda t: {**(t or {}), "topic": v or None}),
-    )
-    if chat_collection:
-        _scope = mo.hstack(
-            [
+    if not lab_mode:
+        # ICICLE Chat: the shared collection, whole, with nothing to pick.
+        chat_collection = shared_kb["collection"] if shared_kb else None
+        chat_topic = SHARED_TOPIC
+        _scope = (
+            mo.callout(
                 mo.md(
-                    f"📚 **Asking about `{chat_collection}`** "
-                    f"({_info.get('points', 0)} passages)"
+                    "📚 **Answering from the shared ICICLE knowledge base** "
+                    f"(`{chat_collection}`"
+                    + (f", topic `{SHARED_TOPIC}`" if SHARED_TOPIC else "")
+                    + ")"
                 ),
-                _topic_select,
-            ],
-            justify="start",
-            align="center",
-            gap=1,
+                kind="success",
+            )
+            if shared_kb
+            else mo.md("")
         )
     else:
-        _scope = mo.md("")
+        # A collection that has since been deleted (or can't be fetched) can't
+        # be chatted with, so it counts as nothing picked.
+        chat_collection = _info["collection"] if _info else None
+        chat_topic = (
+            _target.get("topic") if _target and _target.get("topic") in _topics else None
+        )
+        _topic_select = mo.ui.dropdown(
+            options={"All labels": "", **{t: t for t in _topics}},
+            value=chat_topic or "All labels",
+            label="**Only documents labelled**",
+            on_change=lambda v: set_chat_target(
+                lambda t: {**(t or {}), "topic": v or None}
+            ),
+        )
+        _scope = (
+            mo.hstack(
+                [
+                    mo.callout(
+                        mo.md(
+                            f"📚 **Now asking about `{chat_collection}`** "
+                            f"— {_info.get('points', 0)} passages"
+                        ),
+                        kind="success",
+                    ),
+                    _topic_select,
+                ],
+                justify="start",
+                align="center",
+                gap=1,
+            )
+            if chat_collection
+            else mo.md("")
+        )
     _scope
     return chat_collection, chat_topic
 
@@ -2084,9 +2446,6 @@ def _chat_scope(
 @app.cell(hide_code=True)
 def _config_form(
     EVAL_ENABLED_DEFAULT,
-    JUDGE_MODEL_ENV,
-    MLFLOW_ENABLED,
-    MLFLOW_TRACKING_URI,
     chat_models,
     get_health,
     get_picks,
@@ -2098,12 +2457,6 @@ def _config_form(
     # Options come from the live /v1/models roster, so these rebuild once when you
     # validate a token — selections reset at that moment, by design.
     _answer_default = "llama4-17b" if "llama4-17b" in chat_models else chat_models[0]
-
-    # Judge on a different model family than the answerer: a model asked to grade
-    # its own output scores it generously.
-    _judge_default = JUDGE_MODEL_ENV if JUDGE_MODEL_ENV in chat_models else next(
-        (m for m in chat_models if m != _answer_default), _answer_default
-    )
 
     # ✅ / ❌ come from the background availability check; until it lands models
     # are listed bare rather than guessed at. The label carries the mark, the
@@ -2117,31 +2470,24 @@ def _config_form(
 
     # Working models first — the ones you can actually pick.
     _ranked = sorted(chat_models, key=lambda m: (_health.get(m, True) is False, m))
-    _options = {_label(m): m for m in _ranked}
 
-    def _picked(slot: str, default: str) -> str:
-        choice = get_picks().get(slot)
-        if choice not in chat_models:
-            choice = default
-        # Don't hand someone a model that just failed its ping.
-        if _health.get(choice) is False:
-            choice = next((m for m in _ranked if _health.get(m)), choice)
-        return _label(choice)
+    _choice = get_picks().get("chat")
+    if _choice not in chat_models:
+        _choice = _answer_default
+    # Don't hand someone a model that just failed its ping.
+    if _health.get(_choice) is False:
+        _choice = next((m for m in _ranked if _health.get(m)), _choice)
 
     chat_model = mo.ui.dropdown(
-        options=_options,
-        value=_picked("chat", _answer_default),
+        options={_label(m): m for m in _ranked},
+        value=_label(_choice),
         label="**AI model**",
         on_change=lambda v: set_picks(lambda p: {**p, "chat": v}),
     )
     # Values are style keys; the token budget for each lives with the model
     # limits (next cell), where the model's own maximum is known.
     answer_length = mo.ui.radio(
-        options={
-            "Short": "short",
-            "Medium": "medium",
-            "Detailed": "long",
-        },
+        options={"Short": "short", "Medium": "medium", "Detailed": "long"},
         value="Detailed",
         inline=True,
         label="**Answer length**",
@@ -2150,21 +2496,12 @@ def _config_form(
     # like "tell me more" make sense. Off: every question is answered on its own.
     remember = mo.ui.switch(
         value=True,
-        label="🧠 Remember the conversation (so follow-ups like “tell me more” work)",
-    )
-    judge_model = mo.ui.dropdown(
-        options=_options,
-        value=_picked("judge", _judge_default),
-        label="Checker model",
-        on_change=lambda v: set_picks(lambda p: {**p, "judge": v}),
-    )
-    eval_enabled = mo.ui.switch(
-        value=EVAL_ENABLED_DEFAULT,
-        label="🧪 Check each answer with a second AI",
+        label="**🧠 Remember the conversation** — follow-ups like “tell me more” work",
     )
 
+    # Experiment settings — rendered with the checker model in a cell below.
     top_k = mo.ui.slider(
-        start=1, stop=10, step=1, value=4, label="Passages to read per question"
+        start=1, stop=10, step=1, value=4, label="**Passages to read per question**"
     )
     # Values are the vector service's method names; "" skips reranking.
     rerank_method = mo.ui.dropdown(
@@ -2175,7 +2512,10 @@ def _config_form(
             "Closest matches only": "",
         },
         value="Relevant and varied (recommended)",
-        label="How to pick passages",
+        label="**How to pick passages**",
+    )
+    eval_enabled = mo.ui.switch(
+        value=EVAL_ENABLED_DEFAULT, label="**Check each answer with a second AI**"
     )
 
     # One quiet line — which models answered, and a way to ask again. The reasons
@@ -2187,7 +2527,7 @@ def _config_form(
         _up = sum(1 for ok in _health.values() if ok)
         _health_line = mo.hstack(
             [
-                mo.md(f"✅ _{_up} of {len(_health)} models are working right now (✅ / ❌ in the list)_"),
+                mo.md(f"_{_up} of {len(_health)} models are working right now (✅ / ❌ in the list)._"),
                 recheck_button,
             ],
             justify="start",
@@ -2197,52 +2537,20 @@ def _config_form(
     else:
         _health_line = mo.md("")
 
-    if MLFLOW_ENABLED and MLFLOW_TRACKING_URI:
-        _mlflow_note = mo.md("_Scores are also logged to MLflow._")
-    else:
-        _mlflow_note = mo.md("")
-
-    advanced_panel = mo.accordion(
-        {
-            "🔧 Advanced options": mo.vstack(
-                [
-                    mo.md(
-                        "Before answering, the app finds the passages of your "
-                        "document closest to your question. Reading more passages "
-                        "can help broad questions but adds noise to narrow ones."
-                    ),
-                    mo.hstack([top_k, rerank_method], justify="start", gap=2),
-                ]
-            ),
-            "🧪 Answer checking": mo.vstack(
-                [
-                    mo.md(
-                        "A second AI rates each answer from 1 to 5 — does it stick "
-                        "to the document, answer the question, and read clearly? "
-                        "Scores appear under the answer a few seconds later."
-                    ),
-                    mo.hstack([eval_enabled, judge_model], justify="start", gap=2),
-                    _mlflow_note,
-                ]
-            ),
-        }
-    )
-
-    mo.vstack(
-        [
-            mo.md("#### ⚙️ Answer settings"),
-            mo.hstack([chat_model, answer_length], justify="start", align="end", gap=3),
-            _health_line,
-            remember,
-        ],
+    _model_row = mo.hstack([chat_model, answer_length], justify="start", align="end", gap=3)
+    # ICICLE Chat keeps it to the model and length; the conversation is always
+    # remembered there, as any chat app does.
+    chat_settings_view = mo.vstack([_model_row, _health_line], gap=0.5)
+    lab_settings_view = mo.vstack(
+        [mo.md("### ⚙️ Answer settings"), _model_row, _health_line, remember],
         gap=0.5,
     )
     return (
-        advanced_panel,
         answer_length,
         chat_model,
+        chat_settings_view,
         eval_enabled,
-        judge_model,
+        lab_settings_view,
         remember,
         rerank_method,
         top_k,
@@ -2250,7 +2558,14 @@ def _config_form(
 
 
 @app.cell(hide_code=True)
-def _model_limits_note(answer_length, chat_model, mo, model_limits):
+def _settings_shown(chat_settings_view, lab_mode, lab_settings_view):
+    # Separate from the widgets so switching modes doesn't reset them.
+    lab_settings_view if lab_mode else chat_settings_view
+    return
+
+
+@app.cell(hide_code=True)
+def _model_limits_note(answer_length, chat_model, lab_mode, mo, model_limits):
     # Reply budget per answer length, in tokens (~¾ of a word each). The
     # model's own ceiling, when it publishes one, always wins.
     ANSWER_TOKENS = {"short": 400, "medium": 1200, "long": 3000}
@@ -2276,20 +2591,100 @@ def _model_limits_note(answer_length, chat_model, mo, model_limits):
     if _max_output:
         _can.append(f"write up to {_words(_max_output)} words in one reply")
     _cap = f"answers here can run to about **{_words(answer_max_tokens)} words**"
-    mo.md(
-        f"📏 _This model can {' and '.join(_can)}; {_cap}._"
-        if _can
-        else f"📏 _This model doesn't publish its length limits, so {_cap}._"
+    (
+        mo.md(
+            f"📏 This model can {' and '.join(_can)}; {_cap}."
+            if _can
+            else f"📏 This model doesn't publish its length limits, so {_cap}."
+        )
+        if lab_mode
+        else None
     )
     return answer_max_tokens, model_context_tokens
 
 
 @app.cell(hide_code=True)
-def _advanced_panel(advanced_panel):
-    # Its own cell so changing the model or answer length doesn't re-render (and
-    # collapse) the accordion.
-    advanced_panel
-    return
+def _experiment_settings(
+    JUDGE_MODEL_ENV,
+    MLFLOW_ENABLED,
+    MLFLOW_TRACKING_URI,
+    chat_model,
+    chat_models,
+    eval_enabled,
+    get_health,
+    get_picks,
+    lab_mode,
+    mo,
+    rerank_method,
+    set_picks,
+    top_k,
+):
+    # The checker is never the answering model — a model grading its own output
+    # scores it generously — so the answering model isn't even offered here.
+    _health = get_health()
+    _others = [m for m in chat_models if m != chat_model.value]
+    _ranked = sorted(_others, key=lambda m: (_health.get(m, True) is False, m))
+
+    def _label(model: str) -> str:
+        if model not in _health:
+            return model
+        return f"✅ {model}" if _health[model] else f"❌ {model}"
+
+    _choice = get_picks().get("judge")
+    if _choice not in _others:
+        _choice = JUDGE_MODEL_ENV if JUDGE_MODEL_ENV in _others else None
+    if _choice is None or _health.get(_choice) is False:
+        _choice = next(
+            (m for m in _ranked if _health.get(m) is not False),
+            _ranked[0] if _ranked else None,
+        )
+
+    judge_model = mo.ui.dropdown(
+        options={_label(m): m for m in _ranked},
+        value=_label(_choice) if _choice else None,
+        label="**Checker model** (never the same as the AI model)",
+        on_change=lambda v: set_picks(lambda p: {**p, "judge": v}),
+    )
+
+    _checker = (
+        mo.hstack([eval_enabled, judge_model], justify="start", align="center", gap=2)
+        if _ranked
+        else mo.md("_Answer checking needs a second model, and only one is available._")
+    )
+    _mlflow = (
+        mo.md("_Scores are also recorded on the ICICLE MLflow server._")
+        if MLFLOW_ENABLED and MLFLOW_TRACKING_URI
+        else mo.md("")
+    )
+
+    _experiment = mo.accordion(
+        {
+            "**🔬 Experiment settings** — try different setups and compare the results": mo.vstack(
+                [
+                    mo.md(
+                        "**1 · Finding passages**\n\n"
+                        "Before answering, the app finds the passages of your "
+                        "document closest to your question. Reading more passages "
+                        "helps broad questions but adds noise to narrow ones."
+                    ),
+                    mo.hstack([top_k, rerank_method], justify="start", align="end", gap=2),
+                    mo.md("---"),
+                    mo.md(
+                        "**2 · Checking answers**\n\n"
+                        "A second AI rates each answer from 1 to 5: does it stick to "
+                        "the document, answer the question, use the right passages, "
+                        "and read clearly? Scores appear under the answer a few "
+                        "seconds later."
+                    ),
+                    _checker,
+                    _mlflow,
+                ],
+                gap=0.75,
+            )
+        }
+    )
+    _experiment if lab_mode else None
+    return (judge_model,)
 
 
 @app.cell(hide_code=True)
@@ -2747,12 +3142,18 @@ def _study_state(mo):
     # turn_id -> {"status", "scores", "error"}. Written from the background eval
     # thread; marimo re-runs the transcript when it lands (see _eval_runner).
     get_evals, set_evals = mo.state({})
+
+    # What the background answerer is working on: {"questions", "done"} or None.
+    # The answer slot shows it, so nothing above the chat changes size.
+    get_busy, set_busy = mo.state(None)
     return (
+        get_busy,
         get_evals,
         get_history,
         get_notes,
         get_pending,
         get_work,
+        set_busy,
         set_evals,
         set_history,
         set_notes,
@@ -3099,12 +3500,16 @@ def _eval_runner(
 
 
 @app.cell(hide_code=True)
-def _composer(mo, set_work):
+def _composer(lab_mode, mo, set_work):
     # A form (not a bare text area + button) because `clear_on_submit` is the only
     # way to empty an input from Python.
     composer = mo.ui.form(
         mo.ui.text_area(
-            placeholder="Type your question about the document, then click Ask…",
+            placeholder=(
+                "Type your question about the document…"
+                if lab_mode
+                else "Ask anything about ICICLE…"
+            ),
             rows=2,
             full_width=True,
         ),
@@ -3121,11 +3526,19 @@ def _composer(mo, set_work):
 
     # Unlike mo.ui.chat's prompt chips, these *ask* the question outright rather
     # than pre-filling a box.
-    STARTERS = [
-        "Summarize the document in two sentences.",
-        "What are the main components mentioned?",
-        "List any specific technologies referenced.",
-    ]
+    STARTERS = (
+        [
+            "Summarize the document in two sentences.",
+            "What are the main components mentioned?",
+            "List any specific technologies referenced.",
+        ]
+        if lab_mode
+        else [
+            "What is ICICLE, in a few sentences?",
+            "What components and services does ICICLE build?",
+            "How can I use ICICLE AI services in my own research?",
+        ]
+    )
     starter_chips = mo.ui.array(
         [
             mo.ui.run_button(
@@ -3144,46 +3557,68 @@ def _composer(mo, set_work):
 
 @app.cell(hide_code=True)
 def _study_run(
+    SHARED_SEARCH_MODE,
+    SHARED_TOP_K,
     answer_length,
     answer_max_tokens,
     answer_question,
     chat_collection,
     chat_model,
     chat_topic,
+    embed_model_info,
     eval_enabled,
     evaluate_turns,
+    get_busy,
     get_history,
     get_work,
     judge_model,
+    lab_mode,
     max_chunk_tokens,
     mo,
     model_context_tokens,
     overlap_tokens,
     remember,
     rerank_method,
+    set_busy,
     set_history,
     set_work,
+    shared_kb_problem,
     token,
     top_k,
     uuid,
 ):
     # Driven by the `work` state rather than any one button's .value — that is what
     # lets the composer, the starter chips and a confirmed batch all land here.
+    #
+    # Nothing is drawn by this cell. A spinner here would sit above the chat and
+    # push the question box down; instead answering runs in a background thread
+    # and progress shows in the answer slot (via `busy`), and problems are toasts.
     work = get_work()
-    mo.stop(not work, mo.md(""))
-    mo.stop(
-        not chat_collection,
-        mo.callout(
-            "Add a document (Step 2) or pick a saved collection first.", kind="warn"
-        ),
-    )
-    mo.stop(
-        token is None,
-        mo.callout(
-            "❌ You've been signed out — sign in again (Step 1) and retry.",
+    mo.stop(not work)
+    # Safe to clear from this cell: `work` keeps allow_self_loops=False.
+    set_work(None)
+
+    if get_busy():
+        mo.status.toast(
+            "Still answering your last question",
+            "Ask again once it's done: " + " · ".join(work["questions"])[:200],
             kind="danger",
-        ),
-    )
+        )
+        mo.stop(True)
+    if not chat_collection:
+        mo.status.toast(
+            "Nothing to ask about yet" if lab_mode else "ICICLE Chat isn't available",
+            "Add a document (Step 2) or pick a saved collection first."
+            if lab_mode
+            else (shared_kb_problem or "The shared ICICLE collection can't be reached."),
+            kind="danger",
+        )
+        mo.stop(True)
+    if token is None:
+        mo.status.toast(
+            "You've been signed out", "Sign in again (Step 1) and retry.", kind="danger"
+        )
+        mo.stop(True)
 
     questions = work["questions"]
     if work["mode"] == "Ask together":
@@ -3195,194 +3630,268 @@ def _study_run(
     else:
         batch = list(questions)
 
-    # Snapshot the history once: every question in this batch sees the same prior
-    # conversation, not each other's answers.
-    prior = get_history() if remember.value else None
-    _first_step = len(get_history())
+    # Snapshot everything now: the thread must answer with the settings in force
+    # when Ask was clicked, whatever the widgets say by the time it runs. Every
+    # question in a batch also sees the same prior conversation.
+    # ICICLE Chat uses fixed retrieval settings (the Lab's experiment knobs
+    # don't apply there), always remembers the conversation, and isn't judged.
+    _app = "lab" if lab_mode else "chat"
+    _snap = {
+        "app": _app,
+        "collection": chat_collection,
+        "topic": chat_topic,
+        "top_k": top_k.value if lab_mode else SHARED_TOP_K,
+        "rerank": rerank_method.value if lab_mode else "",
+        "search": (
+            None
+            if lab_mode
+            else {
+                "mode": SHARED_SEARCH_MODE,
+                "embedding_model": embed_model_info.get("model"),
+            }
+        ),
+        "chat_model": chat_model.value,
+        "answer_length": answer_length.value,
+        "max_tokens": answer_max_tokens,
+        "context_window": model_context_tokens,
+    }
+    _remember = remember.value if lab_mode else True
+    _judge = judge_model.value
+    _evaluate = bool(
+        lab_mode and eval_enabled.value and _judge and _judge != _snap["chat_model"]
+    )
+    _params = {
+        "chat_model": _snap["chat_model"],
+        "judge_model": _judge or "",
+        "top_k": _snap["top_k"],
+        "rerank": _snap["rerank"] or "none",
+        "max_chunk_tokens": max_chunk_tokens.value,
+        "overlap_tokens": overlap_tokens.value,
+        "topic": chat_topic or "",
+        "collection": chat_collection,
+        "memory_enabled": _remember,
+        "answer_length": _snap["answer_length"],
+        "max_tokens": answer_max_tokens,
+        "dimensions": "faithfulness,answer_relevance,context_relevance,coherence",
+    }
+    # Each mode keeps its own conversation; the other mode's turns never leak in.
+    _mine = [t for t in get_history() if t.get("app", "lab") == _app]
+    _prior = _mine if _remember else None
+    _first_step = len(_mine)
 
     def _run_one(question_text):
-        return {
+        turn = {
             "id": str(uuid.uuid4()),  # stable handle for matching eval results back
             "question": question_text,
-            # Snapshot collection/topic/top_k/rerank with the turn so an old
-            # answer keeps showing the settings it was actually retrieved under.
-            "collection": chat_collection,
-            "topic": chat_topic,
-            "top_k": top_k.value,
-            "rerank": rerank_method.value,
-            **answer_question(
-                token,
-                question_text,
-                collection=chat_collection,
-                topic=chat_topic,
-                top_k=top_k.value,
-                chat_model=chat_model.value,
-                history=prior,
-                rerank=rerank_method.value,
-                answer_style=answer_length.value,
-                max_tokens=answer_max_tokens,
-                context_window=model_context_tokens,
-            ),
+            # Kept with the turn so an old answer still shows what produced it.
+            **{k: _snap[k] for k in ("app", "collection", "topic", "top_k", "rerank",
+                                    "chat_model", "answer_length")},
+            "search_mode": (_snap["search"] or {}).get("mode"),
         }
+        try:
+            turn.update(
+                answer_question(
+                    token,
+                    question_text,
+                    collection=_snap["collection"],
+                    topic=_snap["topic"],
+                    top_k=_snap["top_k"],
+                    chat_model=_snap["chat_model"],
+                    history=_prior,
+                    rerank=_snap["rerank"],
+                    answer_style=_snap["answer_length"],
+                    max_tokens=_snap["max_tokens"],
+                    context_window=_snap["context_window"],
+                    search=_snap["search"],
+                )
+            )
+        except Exception as exc:  # never lose the question to a stray exception
+            turn.update({"answer": "", "results": [], "context": "", "error": f"❌ {exc}"})
+        return turn
 
-    _turns = []
-    if len(batch) == 1:
-        with mo.status.spinner(title="Finding passages and writing an answer…"):
-            _turns.append(_run_one(batch[0]))
-    else:
-        with mo.status.progress_bar(
-            total=len(batch), title="Answering your questions", remove_on_exit=True
-        ) as _bar:
-            for question_text in batch:
-                _turns.append(_run_one(question_text))
-                _bar.update()
+    def _answer_all():
+        turns = []
+        try:
+            for i, question_text in enumerate(batch):
+                set_busy({"questions": batch, "done": i, "app": _app})
+                turns.append(_run_one(question_text))
+        finally:
+            set_history(lambda h: h + turns)
+            set_busy(None)
+        # Judge after the answers are on screen; scores land via `set_evals`.
+        if _evaluate and any(not t.get("error") for t in turns):
+            evaluate_turns(
+                token, turns, judge_model=_judge, params=_params, first_step=_first_step
+            )
 
-    set_history(lambda h: h + _turns)
-
-    # Judge in the background: the answers are already rendered by the time this
-    # starts, and the thread pushes scores back through `set_evals`.
-    if eval_enabled.value and any(not t.get("error") for t in _turns):
-        mo.Thread(
-            target=evaluate_turns,
-            args=(token, _turns),
-            kwargs={
-                "judge_model": judge_model.value,
-                "params": {
-                    "chat_model": chat_model.value,
-                    "judge_model": judge_model.value,
-                    "top_k": top_k.value,
-                    "rerank": rerank_method.value or "none",
-                    "max_chunk_tokens": max_chunk_tokens.value,
-                    "overlap_tokens": overlap_tokens.value,
-                    "topic": chat_topic or "",
-                    "collection": chat_collection,
-                    "memory_enabled": remember.value,
-                    "answer_length": answer_length.value,
-                    "max_tokens": answer_max_tokens,
-                    "dimensions": "faithfulness,answer_relevance,context_relevance,coherence",
-                },
-                "first_step": _first_step,
-            },
-            daemon=True,
-        ).start()
-
-    # Safe to clear from this cell: `work` keeps allow_self_loops=False, so setting
-    # it here does not re-trigger this cell.
-    set_work(None)
+    set_busy({"questions": batch, "done": 0, "app": _app})
+    mo.Thread(target=_answer_all, daemon=True).start()
     return
 
 
 @app.cell(hide_code=True)
 def _study_transcript(
-    GEVAL_DIMENSIONS, COLLECTION, format_answer_md, get_evals, get_history, mo
+    COLLECTION, GEVAL_DIMENSIONS, get_busy, get_evals, get_history, lab_mode, mo
 ):
-    _turns = get_history()
+    # Each mode shows only its own conversation (turns from before the switch
+    # existed count as Lab turns).
+    _app = "lab" if lab_mode else "chat"
+    _turns = [t for t in get_history() if t.get("app", "lab") == _app]
     _evals = get_evals()
+    _busy = get_busy()
+    if _busy and _busy.get("app", "lab") != _app:
+        _busy = None
 
-    def _score_row(turn):
-        """The 🧪 badge under an answer — arrives on its own from the eval thread."""
+    def _dot(score):
+        return "🟢" if score >= 4 else "🟡" if score >= 3 else "🔴"
+
+    def _passages_md(turn):
+        rows = []
+        for i, r in enumerate(turn.get("results") or [], start=1):
+            if not isinstance(r.get("score"), (int, float)):
+                continue
+            match = f"match {r['score']:.2f}"
+            if isinstance(r.get("rerank_score"), (int, float)):
+                match = f"rerank {r['rerank_score']:.2f} · {match}"
+            text = " ".join(" ".join(r.get("chunks") or []).split())
+            short = text[:400] + ("…" if len(text) > 400 else "")
+            rows.append(f"**Passage {i}** · _{match}_\n\n> {short}")
+        rerank = turn.get("rerank")
+        if turn.get("search_mode") in ("hybrid", "keyword"):
+            # Fused/BM25 scores aren't 0–1 similarities; only the order means much.
+            lead = (
+                "Passages were found by meaning and by keyword match together; "
+                "they're listed best first, and scores only compare within this answer."
+            )
+        else:
+            lead = "Higher match scores mean a closer fit to your question." + (
+                f" Passages were picked with `{rerank}`." if rerank else ""
+            )
+        return lead + "\n\n" + "\n\n".join(rows)
+
+    def _checks(turn):
+        """The answer check under an answer — arrives on its own from the eval thread.
+
+        Built from components rather than an HTML <details> block: markdown inside
+        raw HTML isn't rendered, which is what left literal ** on screen."""
         entry = _evals.get(turn.get("id"))
         if not entry:
-            return ""
+            return []
         if entry["status"] == "running":
-            return "\n\n🧪 _evaluating…_"
+            return [mo.md("🧪 _Checking this answer…_")]
         if entry["status"] == "failed":
-            return f"\n\n🧪 _eval unavailable — {entry.get('error', 'unknown')}_"
-
-        def _dot(score):
-            return "🟢" if score >= 4 else "🟡" if score >= 3 else "🔴"
-
+            return [mo.md(f"🧪 _Answer check unavailable — {entry.get('error', 'unknown')}._")]
         scored = {
             d: round(v["score"], 1)
             for d, v in entry["scores"].items()
             if v.get("score") is not None
         }
         if not scored:
-            return "\n\n🧪 _eval unavailable — no scores came back_"
+            return [mo.md("🧪 _Answer check unavailable — no scores came back._")]
 
-        summary = " · ".join(
-            f"{_dot(sc)} {GEVAL_DIMENSIONS[d]['name']} **{sc:g}/5**"
-            for d, sc in scored.items()
-        )
-        # Plain-language meaning of each check first, then the judge's own words.
-        explained = "\n".join(
-            f"- {_dot(scored[d])} **{GEVAL_DIMENSIONS[d]['name']} — {scored[d]:g}/5.** "
-            f"{GEVAL_DIMENSIONS[d]['hint']}"
-            + (
-                f"\n  <br>_Judge: {entry['scores'][d]['reasoning']}_"
-                if entry["scores"][d].get("reasoning")
-                else ""
+        summary = mo.md(
+            "🧪 **Answer check:** "
+            + " · ".join(
+                f"{_dot(sc)} {GEVAL_DIMENSIONS[d]['name']} **{sc:g}/5**"
+                for d, sc in scored.items()
             )
-            for d in scored
         )
-        block = (
-            f"\n\n---\n\n🧪 **Answer check** &nbsp;{summary}"
-            "\n\n<details><summary>What do these scores mean?</summary>\n\n"
-            "An AI judge rates each answer from 1 (poor) to 5 (great) on four "
-            "questions. 🟢 4–5 good · 🟡 3–3.9 so-so · 🔴 below 3 worth double-checking.\n\n"
-            f"{explained}\n\n</details>"
-        )
-        return block
+        sections = [
+            "A second AI rates each answer from **1** (poor) to **5** (great). "
+            "🟢 4–5 good · 🟡 3–3.9 so-so · 🔴 below 3 — worth double-checking."
+        ]
+        for d, sc in scored.items():
+            sections.append(
+                f"**{_dot(sc)} {GEVAL_DIMENSIONS[d]['name']} — {sc:g}/5**\n\n"
+                f"{GEVAL_DIMENSIONS[d]['hint']}"
+            )
+            reasoning = (entry["scores"][d].get("reasoning") or "").strip()
+            if reasoning:
+                sections.append(f"_Checker's note:_ {reasoning}")
+        return [
+            summary,
+            mo.accordion({"**What do these scores mean?**": mo.md("\n\n".join(sections))}),
+        ]
 
     def _render(turn):
+        question = f"#### 💬 {turn['question']}"
         if turn.get("error"):
-            return mo.callout(
-                mo.md(f"**💬 {turn['question']}**\n\n{turn['error']}"), kind="danger"
+            return mo.callout(mo.md(f"{question}\n\n{turn['error']}"), kind="danger")
+        parts = [mo.md(f"{question}\n\n{turn['answer']}")]
+        if turn.get("truncated"):
+            parts.append(
+                mo.callout(
+                    mo.md(
+                        "✂️ **This answer hit the length limit and was cut off.** "
+                        "Choose a longer **Answer length**, or ask “please continue”."
+                    ),
+                    kind="warn",
+                )
             )
-        _cut = (
-            "\n\n> ✂️ _This answer hit the length limit and was cut off. Choose a "
-            "longer **Answer length**, or ask “please continue”._"
-            if turn.get("truncated")
-            else ""
+        n = len(turn.get("results") or [])
+        label = f", label `{turn['topic']}`" if turn.get("topic") else ""
+        model = f" · answered by `{turn['chat_model']}`" if turn.get("chat_model") else ""
+        parts.append(
+            mo.accordion(
+                {
+                    f"**📎 Sources** — {n} passage{'' if n == 1 else 's'} from "
+                    f"`{turn.get('collection') or COLLECTION}`{label}{model}": mo.md(
+                        _passages_md(turn)
+                    )
+                }
+            )
         )
-        return mo.callout(
-            mo.md(
-                f"**💬 {turn['question']}**\n\n"
-                + format_answer_md(
-                    turn["answer"],
-                    turn["results"],
-                    collection=turn.get("collection") or COLLECTION,
-                    topic=turn.get("topic"),
-                    top_k=turn.get("top_k"),
-                    rerank=turn.get("rerank"),
-                ).replace("\n\n---\n", _cut + "\n\n---\n", 1)
-                + _score_row(turn)
-            ),
-            kind="neutral",
-        )
+        parts += _checks(turn)
+        return mo.callout(mo.vstack(parts, gap=0.5), kind="neutral")
 
     # Fixed order, top to bottom: question box → newest answer → older
     # questions. The box never moves, however long the conversation gets.
-    if not _turns:
+    if _busy:
+        _qs = _busy["questions"]
+        _done = _busy.get("done", 0)
+        _now = _qs[min(_done, len(_qs) - 1)]
+        _progress = f" (question {_done + 1} of {len(_qs)})" if len(_qs) > 1 else ""
+        latest_block = mo.callout(
+            mo.md(
+                f"#### 💬 {_now}\n\n"
+                f"⏳ _Finding the right passages and writing an answer{_progress}… "
+                "this usually takes 5–30 seconds._"
+            ),
+            kind="info",
+        )
+        older = list(reversed(_turns))
+    elif not _turns:
         latest_block = mo.callout(
             mo.md(
                 "**Nothing asked yet.** Type a question in the box above, or click "
-                "one of the example questions to try it out."
+                "one of the example questions."
             ),
             kind="neutral",
         )
-        older_block = mo.md("")
+        older = []
     else:
         latest_block = _render(_turns[-1])
         older = list(reversed(_turns[:-1]))
-        if older:
-            # Keys must be unique — the same question can be asked twice — so each
-            # is numbered with its turn index.
-            older_block = mo.vstack(
-                [
-                    mo.md(f"**🕘 Earlier questions ({len(older)})** — click one to see its answer"),
-                    mo.accordion(
-                        {
-                            f"{len(_turns) - i - 1} · {t['question']}": _render(t)
-                            for i, t in enumerate(older)
-                        },
-                        multiple=True,
-                    ),
-                ],
-                gap=0.25,
-            )
-        else:
-            older_block = mo.md("")
+
+    if older:
+        _n = len(_turns)
+        # Keys must be unique — the same question can be asked twice — so each
+        # is numbered with its turn index.
+        older_block = mo.vstack(
+            [
+                mo.md(f"### 🕘 Earlier questions ({len(older)})"),
+                mo.accordion(
+                    {
+                        f"**{_n - i - (0 if _busy else 1)}.** {t['question']}": _render(t)
+                        for i, t in enumerate(older)
+                    },
+                    multiple=True,
+                ),
+            ],
+            gap=0.25,
+        )
+    else:
+        older_block = mo.md("")
     return latest_block, older_block
 
 
@@ -3391,45 +3900,64 @@ def _layout_mode(mo):
     # In its own cell so toggling re-runs only the layout below. History lives in
     # `mo.state`, so the flip is a pure re-render — nothing is lost, which is
     # exactly what a stateful chat widget inside tabs could not do.
-    layout_mode = mo.ui.switch(label="📚 Study mode", value=False)
+    layout_mode = mo.ui.switch(label="**📚 Study mode** (notes beside the chat)", value=False)
     return (layout_mode,)
 
 
 @app.cell(hide_code=True)
 def _chat_surface(
+    GEVAL_DIMENSIONS,
+    MLFLOW_ENABLED,
+    chat_collection,
     composer,
     confirm_block,
     eval_session,
+    get_busy,
     get_evals,
     get_history,
     get_notes,
-    GEVAL_DIMENSIONS,
-    chat_collection,
+    lab_mode,
+    latest_block,
     layout_mode,
-    MLFLOW_ENABLED,
     mo,
     note_form,
-    latest_block,
     older_block,
     pad_rows,
     send_block,
+    set_history,
+    shared_kb_problem,
     starter_chips,
     token,
     tracer,
 ):
+    _app = "lab" if lab_mode else "chat"
+
+    def _mine(turns):
+        return [t for t in turns if t.get("app", "lab") == _app]
+
     def session_markdown() -> bytes:
-        lines = ["# ICICLE AI Chatbook — study session", ""]
-        turns = get_history()
+        lines = [
+            "# ICICLE AI Chatbook — " + ("RAG Lab run" if lab_mode else "ICICLE Chat"),
+            "",
+        ]
+        turns = _mine(get_history())
         if turns:
             lines += ["## Questions & answers", ""]
             evals = get_evals()
             for t in turns:
+                setup = " · ".join(
+                    f"{k}: {t[k]}"
+                    for k in ("collection", "topic", "chat_model", "answer_length", "top_k", "rerank")
+                    if t.get(k) not in (None, "")
+                )
                 lines += [
                     f"### 💬 {t['question']}",
                     "",
                     t.get("error") or t.get("answer", ""),
                     "",
                 ]
+                if setup:
+                    lines += [f"_Setup — {setup}_", ""]
                 entry = evals.get(t.get("id")) or {}
                 scored = [
                     f"{GEVAL_DIMENSIONS[d]['name']} {round(v['score'], 1):g}/5"
@@ -3437,9 +3965,9 @@ def _chat_surface(
                     if v.get("score") is not None
                 ]
                 if scored:
-                    lines += [f"_🧪 Answer check — {' · '.join(scored)}_", ""]
+                    lines += [f"_Answer check — {' · '.join(scored)}_", ""]
         # Same plain style as "Questions & answers": a heading and bullets, no icons.
-        kept = get_notes()
+        kept = get_notes() if lab_mode else []
         for heading, kind in (("Notes", "note"), ("Questions not yet asked", "question")):
             items = [n["text"] for n in kept if n["kind"] == kind]
             if items:
@@ -3448,38 +3976,55 @@ def _chat_surface(
 
     download_button = mo.download(
         data=session_markdown,
-        filename="study-session.md",
+        filename="chatbook-run.md" if lab_mode else "icicle-chat.md",
         mimetype="text/markdown",
-        label="⬇️ Export session (.md)",
+        label="⬇️ Download this run (.md)" if lab_mode else "⬇️ Download this chat (.md)",
+    )
+    # Clears only this mode's conversation; the other mode keeps its own.
+    clear_button = mo.ui.button(
+        label="🧹 Start a new conversation",
+        tooltip="Clears the questions and answers on screen. Download first to keep them.",
+        on_click=lambda _: set_history(
+            lambda h: [t for t in h if t.get("app", "lab") != _app]
+        ),
     )
 
     if not MLFLOW_ENABLED or not eval_session.enabled:
         _mlflow_status = ""
     elif eval_session.status == "unreachable":
-        _mlflow_status = f"⬡ _MLflow unreachable — {eval_session.last_error}_"
+        _mlflow_status = f"MLflow unreachable — {eval_session.last_error}"
     elif eval_session.run_id:
-        _mlflow_status = f"⬡ _MLflow: {eval_session.logged_turns} turns logged_"
+        _mlflow_status = f"MLflow: {eval_session.logged_turns} turns logged"
     else:
-        _mlflow_status = "⬡ _MLflow ready_"
+        _mlflow_status = "MLflow ready"
 
     # Tracing is a separate surface with a separate failure mode — it can be off,
     # or on and unable to reach the pod — so it gets its own indicator rather than
     # being folded into the metrics one.
-    if tracer.status == "off":
-        pass
-    elif tracer.status == "error":
-        _mlflow_status += f" · 🕸 _tracing failed — {tracer.error}_"
+    if tracer.status == "error":
+        _mlflow_status += f" · tracing failed — {tracer.error}"
     elif tracer.status == "ok":
-        _mlflow_status += " · 🕸 _tracing on_"
-    else:
-        _mlflow_status += " · 🕸 _tracing pending_"
+        _mlflow_status += " · tracing on"
+    elif tracer.status != "off":
+        _mlflow_status += " · tracing pending"
+    _mlflow_line = mo.md(f"<small>{_mlflow_status.strip(' ·')}</small>") if _mlflow_status else mo.md("")
+
+    _busy = get_busy()
+    if _busy and _busy.get("app", "lab") != _app:
+        _busy = None
+    _history = _mine(get_history())
 
     if token is None:
         chat_surface = mo.callout(
+            mo.md("🔒 **Sign in first (Step 1)** to ask questions."), kind="danger"
+        )
+    elif not chat_collection and not lab_mode:
+        chat_surface = mo.callout(
             mo.md(
-                "🔒 **Sign in first (Step 1)** to ask questions."
+                f"**ICICLE Chat isn't available right now.** {shared_kb_problem or ''}\n\n"
+                "You can still use the **🧪 RAG Lab** tab with your own document."
             ),
-            kind="danger",
+            kind="warn",
         )
     elif not chat_collection:
         chat_surface = mo.callout(
@@ -3499,13 +4044,13 @@ def _chat_surface(
                 ],
                 gap=0.25,
             )
-            if not get_history()
+            if not _history and not _busy
             else mo.md("")
         )
         _conversation = mo.vstack(
             [
                 mo.hstack(
-                    [mo.md("#### 💬 Your question"), layout_mode],
+                    [mo.md("### 💬 Your question")] + ([layout_mode] if lab_mode else []),
                     justify="space-between",
                     align="center",
                 ),
@@ -3517,22 +4062,22 @@ def _chat_surface(
                 confirm_block,
                 latest_block,
                 older_block,
+                mo.md("---"),
                 mo.hstack(
-                    [download_button, mo.md(_mlflow_status)],
+                    [download_button] + ([clear_button] if _history and not _busy else []),
                     justify="start",
-                    gap=1,
+                    gap=0.5,
                     align="center",
                 ),
-                # Nothing server-side keeps the conversation in this release.
                 mo.md(
-                    "⚠️ _Chats aren't saved. Closing this tab loses the conversation "
-                    "and your notes — click **⬇️ Export session (.md)** to keep a copy._"
+                    "<small>Chats aren't saved — download to keep a copy.</small>"
                 ),
+                _mlflow_line,
             ],
             gap=0.75,
         )
 
-        if not layout_mode.value:
+        if not (lab_mode and layout_mode.value):
             chat_surface = _conversation
         else:
             chat_surface = mo.hstack(
@@ -3541,7 +4086,7 @@ def _chat_surface(
                     mo.vstack(
                         [
                             mo.md(
-                                "#### 📓 Study notes\n\n"
+                                "### 📓 Study notes\n\n"
                                 "_Jot down questions while you read, then ask "
                                 "them all at once._"
                             ),
